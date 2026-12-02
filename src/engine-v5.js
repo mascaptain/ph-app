@@ -505,7 +505,7 @@ export const buildV5Program = (ctx = {}) => {
 };
 
 const CACHE = new Map();
-export const v5Session = (index, ctx = {}) => {
+const v5Program = (ctx = {}) => {
   const key = JSON.stringify({ allowAdvancedHeroes:!!ctx.allowAdvancedHeroes, scale:ctx.scale||1, strength:ctx.strength||{}, equipment: ctx.equipment || [], total: ctx.total || 60,
     rms: ctx.rms || {}, perf: ctx.perf || {}, kbFeedback: ctx.kbFeedback || {}, excluded: ctx.excluded || [], injuryZones: ctx.injuryZones || [] });
   let program = CACHE.get(key);
@@ -516,6 +516,21 @@ export const v5Session = (index, ctx = {}) => {
     if (CACHE.size >= 6) CACHE.delete(CACHE.keys().next().value);
     CACHE.set(key, program);
   }
+  return program;
+};
+export const v5Session = (index, ctx = {}) => {
+  const program = v5Program(ctx);
   const day=program[Math.max(0, index)];
   return day ? structuredClone(day) : null;
+};
+
+// Séance d'un type donné, pour sa N-ième occurrence. Le planificateur de semaine
+// (week-planner.js) choisit le TYPE selon le calendrier ; chaque type garde ici sa propre
+// progression de gabarits (haut 0,1,2…, KB 0,1,2…), au lieu de dépendre de la position
+// dans une boucle fixe où un échange pouvait faire rejouer ou sauter un gabarit.
+export const v5SessionOfType = (archetype, occurrence, ctx = {}) => {
+  const program = v5Program(ctx);
+  const list = program.filter((day) => day && day.archetype === archetype);
+  if (!list.length) return null;
+  return structuredClone(list[Math.max(0, occurrence | 0) % list.length]);
 };

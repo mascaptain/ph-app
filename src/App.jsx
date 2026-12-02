@@ -414,7 +414,8 @@ const baseGoal=(g)=>g==="force"?"force":g==="endurance"?"endurance":g==="seche"?
 // On derive ici, une fois pour toutes, trois proprietes par exercice.
 import { noAccent, patternOf, tierOf, progOf, metaOf, unitOf, unitLabel } from "./classify.js";
 import { v4Session, patternStrength } from "./engine.js";
-import { v5Session } from "./engine-v5.js";
+import { v5Session, v5SessionOfType } from "./engine-v5.js";
+import { planWeek, archetypeOfSession, ARCHETYPES, ARCHETYPE_LABEL } from "./week-planner.js";
 import { circuitClock } from "./circuit-clock.js";
 import { sessionRecord } from "./session-record.js";
 import { sessionScore, parseVolume, repsOf } from "./session-score.js";
@@ -1401,7 +1402,7 @@ function SessionSettingsSheet({day,curMode,onClose,onApply,swapOptions=[],swappe
       </div>}
       {swapOptions.length>0&&<div style={{marginBottom:22}}>
         <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".08em",marginBottom:6}}>Changer de séance</div>
-        <div style={{fontSize:12.5,color:C.ink3,lineHeight:1.5,marginBottom:10}}>Fais une autre séance du moteur aujourd'hui : la tienne prend sa place plus tard, rien n'est perdu.</div>
+        <div style={{fontSize:12.5,color:C.ink3,lineHeight:1.5,marginBottom:10}}>Choisis le type de séance de ce jour : le planificateur réorganise le reste de la semaine pour garder l'équilibre force / métabolique.</div>
         <div style={{display:"grid",gap:8}}>
           {swapOptions.map(o=>(
             <Tap key={o.position} label={`Faire ${o.label} aujourd'hui`} onTap={()=>onSwap(o.position)} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:12,background:C.s1,border:`1px solid ${C.div}`}}>
@@ -1412,7 +1413,7 @@ function SessionSettingsSheet({day,curMode,onClose,onApply,swapOptions=[],swappe
               <span style={{fontSize:11.5,fontWeight:600,color:C.ink3,flexShrink:0}}>{o.when}</span>
             </Tap>))}
         </div>
-        {swapped&&<Tap onTap={()=>onSwap(null)} style={{marginTop:10,padding:"12px 14px",borderRadius:12,border:`1px solid ${C.div}`,textAlign:"center"}}><span style={{fontSize:14,fontWeight:600,color:C.ink3}}>Revenir à l'ordre du moteur</span></Tap>}
+        {swapped&&<Tap onTap={()=>onSwap(null)} style={{marginTop:10,padding:"12px 14px",borderRadius:12,border:`1px solid ${C.div}`,textAlign:"center"}}><span style={{fontSize:14,fontWeight:600,color:C.ink3}}>Revenir au choix du planificateur</span></Tap>}
       </div>}
       <div style={{fontSize:11.5,color:C.ink4,marginBottom:18}}>Ces réglages ne s'appliquent qu'à cette séance, pas au reste du programme.</div>
       <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".08em",marginBottom:10}}>Format</div>
@@ -4389,20 +4390,20 @@ const buildGoalSession=(goal,sessionIndex,equipment)=>{
   return {label:split.label,salle:"full",muscle:split.groups.join(" · "),exercises,abs:[],recommendedMode:split.mode,circuit:!!split.circuit};
 };
 const HYBRID_MODES={"Push Force":{mode:"classique",circuit:true},"KB Power":{mode:"emom",circuit:false},"Pull & Legs":{mode:"classique",circuit:true},"KB Endurance":{mode:"amrap",circuit:false},"Full Power":{mode:"classique",circuit:true}};
+const v5CtxOf=(equipment,ctx)=>({
+  equipment:(equipment&&equipment.length)?equipment:["bar","db","kb","mc","cd","bw"],
+  frequency:(ctx&&ctx.frequency)||5,
+  rms:(ctx&&ctx.rms)||{},
+  perf:(ctx&&ctx.perf)||{},
+  kbFeedback:(ctx&&ctx.kbFeedback)||{},
+  strength:(ctx&&ctx.strength)||{},
+  scale:(ctx&&ctx.scale)||1,
+  excluded:(ctx&&ctx.excluded)||[],
+  total:(ctx&&ctx.total)||60,
+});
 const pendingSessionFor=(goal,sessionIndex,equipment,ctx)=>{
-  // V5 pour l'objectif hybride : semaine prescrite (force haut/bas, Hero,
-  // kettlebell en blocs et base aerobie), puis seulement choix des exercices.
-  const v5=goal==="hybride"?v5Session(sessionIndex,{
-    equipment:(equipment&&equipment.length)?equipment:["bar","db","kb","mc","cd","bw"],
-    frequency:(ctx&&ctx.frequency)||5,
-    rms:(ctx&&ctx.rms)||{},
-    perf:(ctx&&ctx.perf)||{},
-    kbFeedback:(ctx&&ctx.kbFeedback)||{},
-    strength:(ctx&&ctx.strength)||{},
-    scale:(ctx&&ctx.scale)||1,
-    excluded:(ctx&&ctx.excluded)||[],
-    total:(ctx&&ctx.total)||60,
-  }):null;
+  // V5 pour l'objectif hybride (ancienne file par position, gardee pour les autres usages).
+  const v5=goal==="hybride"?v5Session(sessionIndex,v5CtxOf(equipment,ctx)):null;
   if(v5) return v5;
   // Les autres objectifs gardent temporairement le moteur V4.
   const v4=v4Session(goal||"hybride",sessionIndex,{
@@ -5216,8 +5217,51 @@ export default function SomaApp() {
   const engineCtx={frequency:trainingDaysPerWeek,rms:profile?.rms||{},perf,kbFeedback:kbFeedbackIndex(sessions),
     strength:patternStrength(profile?.rms||{}),scale:engineScale(profile),equipment:profile?.equipment||[],
     excluded,total:totalSessions};
+  // ─── Planificateur de semaine (objectif hybride) ──────────────────────────────
+  // Le type de seance de chaque jour vient de week-planner.js : jours disponibles,
+  // seances deja faites, jours choisis a la main (profile.session_swaps[date]) et
+  // seances des jours precedents. Le contenu vient ensuite du moteur v5, pour la
+  // N-ieme occurrence de ce type. L'ancienne boucle fixe et ses echanges de cases
+  // (deux KB ou deux « Force haut » d'affilee) ne pilotent plus l'objectif hybride.
+  const isHybrid=(profile?.goal||"hybride")==="hybride";
+  const planCache={};
+  const weekSlots=(wo)=>Array.from({length:7},(_,k)=>{const date=programDate(k,wo);const d=viewSchedule[k]||PROGRAM[k];
+    return {idx:k,date,available:!!(d&&d.salle)&&!pauseOn(profile?.training_pauses,date)&&!(profile?.program_start&&date<profile.program_start)};});
+  const weekState=(wo,swaps)=>{
+    const slots=weekSlots(wo);const done={},pins={};
+    slots.forEach(s=>{const ss=sessions.find(x=>x.date===s.date);
+      if(ss) done[s.idx]=archetypeOfSession(ss)||"conditioning";
+      else if(ARCHETYPES.includes(swaps[s.date])) pins[s.idx]=swaps[s.date];});
+    return {slots,done,pins};
+  };
+  const lastByType={};sessions.forEach(x=>{const a=archetypeOfSession(x);if(a&&(!lastByType[a]||x.date>lastByType[a]))lastByType[a]=x.date;});
+  const recentFor=(wo)=>{
+    if(wo>0){ const prev=weekPlanFor(wo-1); return Object.entries(prev.plan).filter(([k])=>Number(k)>=4).map(([k,v])=>({date:programDate(Number(k),wo-1),archetype:v.archetype})); }
+    const first=programDate(0,wo);
+    return sessions.filter(x=>x.date<first&&x.date>=shiftDate(first,-3)).map(x=>({date:x.date,archetype:archetypeOfSession(x)})).filter(x=>x.archetype);
+  };
+  const weekPlanFor=(wo,swapsOverride)=>{
+    if(!swapsOverride&&planCache[wo]) return planCache[wo];
+    const {slots,done,pins}=weekState(wo,swapsOverride||profile?.session_swaps||{});
+    const res=planWeek({goal:"hybride",slots,done,pins,recent:recentFor(wo),todayIdx:wo===0?todayIdx():(wo<0?7:0),lastByType});
+    if(!swapsOverride) planCache[wo]=res;
+    return res;
+  };
+  // Combien de seances de ce type avant ce jour : fixe le gabarit (progression par type).
+  const typeCountBefore=(arch,wo,idx)=>{
+    const start=profile?.program_start;
+    let n=sessions.filter(x=>(!start||x.date>=start)&&archetypeOfSession(x)===arch).length;
+    for(let w=0;w<=wo;w++){ Object.entries(weekPlanFor(w).plan).forEach(([k,v])=>{ if(v.status!=="done"&&v.archetype===arch&&(w<wo||Number(k)<idx)) n++; }); }
+    return n;
+  };
+  const plannedTemplate=(dIdx,wo)=>{
+    if(programDone||!isHybrid) return null;
+    const entry=weekPlanFor(wo).plan[dIdx]; if(!entry) return null;
+    let t=null;try{t=v5SessionOfType(entry.archetype,typeCountBefore(entry.archetype,wo,dIdx),v5CtxOf(profile?.equipment,engineCtx));}catch(_e){t=null;}
+    return t?{...t,planStatus:entry.status}:null;
+  };
   const pendingTemplate=(!programDone&&!isBeforeProgramStart)
-    ?pendingSessionFor(profile?.goal||"hybride",effectiveIndex(profile?.session_swaps,sessionIndex),profile?.equipment,engineCtx):null;
+    ?(isHybrid?plannedTemplate(todayIdx(),0):pendingSessionFor(profile?.goal||"hybride",effectiveIndex(profile?.session_swaps,sessionIndex),profile?.equipment,engineCtx)):null;
   // Une journee DEJA ENREGISTREE s'affiche telle qu'elle a ete faite : intitule, muscles et
   // exercices viennent de la seance sauvegardee, qui est la seule verite sur ce qui s'est passe
   // ce jour-la. Auparavant l'entete etait toujours recalculee - depuis la seance suivante en
@@ -5261,9 +5305,9 @@ export default function SomaApp() {
     }
     return n;
   };
-  const sessionFromQueue=(idx,rawDay)=>{
+  const sessionFromQueue=(idx,rawDay,dIdx=dayIdx,wo=weekOffset)=>{
     const tpl=(!programDone&&!isBeforeProgramStart)
-      ?pendingSessionFor(profile?.goal||"hybride",effectiveIndex(profile?.session_swaps,sessionIndex+idx),profile?.equipment,engineCtx):null;
+      ?(isHybrid?plannedTemplate(dIdx,wo):pendingSessionFor(profile?.goal||"hybride",effectiveIndex(profile?.session_swaps,sessionIndex+idx),profile?.equipment,engineCtx)):null;
     if(!tpl) return rawDay;
     let c={...tpl,day:rawDay?.day};
     if(profile?.equipment?.length) c=adaptEquip(c,profile.equipment);
@@ -5366,18 +5410,39 @@ export default function SomaApp() {
   // Échange de séance : seulement sur une séance du programme encore à faire.
   const swapPosition=sessionIndex+queueOffset(dayIdx);
   const canSwap=!!(day?.salle&&!isDayDone&&!selectedPause&&!isBeforeProgramStart&&!programDone&&!customDraft);
-  const swapOptions=canSwap?swapCandidates(swapPosition,totalSessions).map((pos,k)=>{
+  // Hybride : on choisit le TYPE de seance du jour ; le planificateur reequilibre le reste
+  // de la semaine et chaque option annonce si la semaine reste saine.
+  const hybridSwapOptions=()=>{
+    const cur=weekPlanFor(weekOffset).plan[dayIdx];
+    return ARCHETYPES.filter(a=>!cur||a!==cur.archetype).map(a=>{
+      const sim=weekPlanFor(weekOffset,{...(profile?.session_swaps||{}),[tabDate]:a});
+      return {position:a,label:ARCHETYPE_LABEL[a],detail:sim.hardViolations?`Attention : ${sim.notes[0]}`:"Le reste de la semaine se réorganise",when:sim.hardViolations?"déconseillé":"ok"};
+    });
+  };
+  const swapOptions=canSwap&&isHybrid?hybridSwapOptions():canSwap?swapCandidates(swapPosition,totalSessions).map((pos,k)=>{
     let t=null;try{t=pendingSessionFor(profile?.goal||"hybride",effectiveIndex(profile?.session_swaps,pos),profile?.equipment,engineCtx);}catch(_e){t=null;}
     if(!t) return null;
     return {position:pos,label:t.label,detail:t.badge||t.muscle||"",when:k===0?"Prochaine":`Dans ${k+1} séances`};
   }).filter(Boolean):[];
-  const isSwapped=canSwap&&effectiveIndex(profile?.session_swaps,swapPosition)!==swapPosition;
+  const isSwapped=canSwap&&(isHybrid?ARCHETYPES.includes((profile?.session_swaps||{})[tabDate]):effectiveIndex(profile?.session_swaps,swapPosition)!==swapPosition);
   const doSwap=async(target)=>{
     if(clock.sec>0||Object.keys(log).some(k=>k.startsWith(tabDate)&&!k.endsWith('__custom_workout')&&!k.endsWith('__travel'))){
       notify("Termine ou abandonne la séance en cours avant d'en changer.");return;
     }
     const current=profile?.session_swaps||{};
     let next;
+    if(isHybrid){
+      // Seuls les choix dates de la semaine en cours et a venir sont gardes ; les anciens
+      // echanges de cases (positions numeriques) ne pilotent plus rien.
+      const keep=programDate(0,0);
+      next=Object.fromEntries(Object.entries(current).filter(([k])=>/^\d{4}-\d{2}-\d{2}$/.test(k)&&k>=keep));
+      if(target==null) delete next[tabDate]; else next[tabDate]=target;
+      const res=await updateConfig({session_swaps:next});
+      if(res&&res.error){notify("Changement impossible, réessaie.");return;}
+      setAiOverride(null);setModeOverride(null);setHeroOverride(null);setHeroExtra(null);setShowSettings(false);
+      notify(target==null?"Choix du planificateur rétabli.":"Séance changée. Le reste de la semaine s'est réorganisé.");
+      return;
+    }
     if(target==null){ const e=effectiveIndex(current,swapPosition); next=e===swapPosition?current:swapPositions(current,swapPosition,e); }
     else next=swapPositions(current,swapPosition,target);
     next=pruneSwaps(next,sessionIndex);
