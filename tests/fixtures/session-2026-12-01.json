@@ -1,0 +1,303 @@
+{
+ "_source": "Séance réelle anonymisée (identifiants et données de profil retirés)",
+ "date": "2026-12-01",
+ "day_label": "Conditionnement - Corps entier",
+ "mode": "amrap",
+ "total_kg": 6805,
+ "total_sets": 27,
+ "target_kg": 3575,
+ "target_sets": 9,
+ "duration_seconds": 4192,
+ "score": 94,
+ "feedback": {
+  "notes": "",
+  "energy": 4,
+  "global": 4,
+  "workout": {
+   "tag": null,
+   "blocks": [
+    {
+     "kind": "amrap",
+     "label": "Bloc 1 · Consolidation athlétique",
+     "heroId": null,
+     "heroName": null,
+     "execution": "manual_rounds",
+     "durationMin": 15,
+     "exerciseIds": [
+      "x122",
+      "db15",
+      "bw04"
+     ]
+    },
+    {
+     "kind": "emom",
+     "label": "Bloc 2 · Force sous cadence",
+     "heroId": null,
+     "heroName": null,
+     "execution": "guided",
+     "durationMin": 15,
+     "exerciseIds": [
+      "db17",
+      "mc02",
+      "x111"
+     ]
+    },
+    {
+     "kind": "amrap",
+     "label": "Bloc 3 · Moteur complet",
+     "heroId": null,
+     "heroName": null,
+     "execution": "manual_rounds",
+     "durationMin": 15,
+     "exerciseIds": [
+      "cd04",
+      "kb10",
+      "mc04"
+     ]
+    }
+   ]
+  }
+ },
+ "exercises": [
+  {
+   "m": "Cardio",
+   "n": "Course tempo",
+   "id": "x122",
+   "rpe": 8,
+   "reps": 45,
+   "weight": 0,
+   "blockIdx": 0,
+   "setsDetail": [
+    {
+     "i": 0,
+     "reps": 45,
+     "weight": 0
+    },
+    {
+     "i": 1,
+     "reps": 45,
+     "weight": 0
+    },
+    {
+     "i": 2,
+     "reps": 45,
+     "weight": 0
+    },
+    {
+     "i": 3,
+     "reps": 45,
+     "weight": 0
+    },
+    {
+     "i": 4,
+     "reps": 45,
+     "weight": 0
+    }
+   ],
+   "completedSets": 5
+  },
+  {
+   "m": "Quads · Fessiers",
+   "n": "Step-up haltères",
+   "id": "db15",
+   "rpe": 8,
+   "reps": 10,
+   "weight": 16,
+   "blockIdx": 0,
+   "setsDetail": [
+    {
+     "i": 0,
+     "reps": 10,
+     "weight": 16
+    },
+    {
+     "i": 1,
+     "reps": 10,
+     "weight": 16
+    },
+    {
+     "i": 2,
+     "reps": 10,
+     "weight": 16
+    },
+    {
+     "i": 3,
+     "reps": 10,
+     "weight": 16
+    },
+    {
+     "i": 4,
+     "reps": 10,
+     "weight": 16
+    }
+   ],
+   "completedSets": 5
+  },
+  {
+   "m": "Triceps · Pecs",
+   "n": "Dips barres parallèles",
+   "id": "bw04",
+   "rpe": 8,
+   "reps": 10,
+   "weight": 0,
+   "blockIdx": 0,
+   "setsDetail": [
+    {
+     "i": 0,
+     "reps": 10,
+     "weight": 0
+    },
+    {
+     "i": 1,
+     "reps": 10,
+     "weight": 0
+    },
+    {
+     "i": 2,
+     "reps": 10,
+     "weight": 0
+    },
+    {
+     "i": 3,
+     "reps": 10,
+     "weight": 0
+    },
+    {
+     "i": 4,
+     "reps": 10,
+     "weight": 0
+    }
+   ],
+   "completedSets": 5
+  },
+  {
+   "m": "Quads · Fessiers",
+   "n": "Gobelet Squat haltère",
+   "id": "db17",
+   "rpe": 8,
+   "reps": 8,
+   "weight": 22,
+   "blockIdx": 1,
+   "setsDetail": [
+    {
+     "i": 0,
+     "reps": 8,
+     "weight": 22
+    },
+    {
+     "i": 1,
+     "reps": 8,
+     "weight": 22
+    },
+    {
+     "i": 2,
+     "reps": 8,
+     "weight": 22
+    },
+    {
+     "i": 3,
+     "reps": 8,
+     "weight": 22
+    },
+    {
+     "i": 4,
+     "reps": 8,
+     "weight": 22
+    }
+   ],
+   "completedSets": 5
+  },
+  {
+   "m": "Dos épais",
+   "n": "Rowing câble assis",
+   "id": "mc02",
+   "rpe": 8,
+   "reps": 10,
+   "weight": 52.5,
+   "blockIdx": 1,
+   "setsDetail": [
+    {
+     "i": 0,
+     "reps": 10,
+     "weight": 52.5
+    },
+    {
+     "i": 1,
+     "reps": 10,
+     "weight": 52.5
+    },
+    {
+     "i": 3,
+     "reps": 10,
+     "weight": 52.5
+    }
+   ],
+   "completedSets": 3
+  },
+  {
+   "m": "Full body · Cardio",
+   "n": "Assault Bike sprint",
+   "id": "x111",
+   "rpe": 8,
+   "reps": 35,
+   "weight": 0,
+   "blockIdx": 1,
+   "setsDetail": [
+    {
+     "i": 1,
+     "reps": 35,
+     "weight": 0
+    },
+    {
+     "i": 2,
+     "reps": 35,
+     "weight": 0
+    },
+    {
+     "i": 3,
+     "reps": 35,
+     "weight": 0
+    },
+    {
+     "i": 4,
+     "reps": 35,
+     "weight": 0
+    }
+   ],
+   "completedSets": 4
+  },
+  {
+   "m": "Cardio",
+   "n": "Corde à sauter",
+   "id": "cd04",
+   "rpe": 8,
+   "reps": 10,
+   "weight": 0,
+   "blockIdx": 2,
+   "setsDetail": [],
+   "completedSets": 0
+  },
+  {
+   "m": "Trapèzes · Core",
+   "n": "Farmer Carry KB",
+   "id": "kb10",
+   "rpe": 8,
+   "reps": 30,
+   "weight": 0,
+   "blockIdx": 2,
+   "setsDetail": [],
+   "completedSets": 0
+  },
+  {
+   "m": "Quads · Fessiers",
+   "n": "Leg Press",
+   "id": "mc04",
+   "rpe": 8,
+   "reps": 10,
+   "weight": 0,
+   "blockIdx": 2,
+   "setsDetail": [],
+   "completedSets": 0
+  }
+ ]
+}

@@ -27,3 +27,15 @@ test('custom workout snapshot survives saving without introducing SQL columns',(
   assert.deepEqual(record.feedback.workout.custom,custom);
   assert.ok(Object.keys(record).every(key=>columns.has(key)));
 });
+test('every block is saved with its key and structured result, undone blocks included',()=>{
+  const blocks=[
+    {key:'warm',label:'Échauffement',kind:'emom',durationMin:5,exercises:[],result:{mode:'emom',minutesHeld:5,minutesTotal:5}},
+    {key:'b2',label:'Bloc 3',kind:'amrap',durationMin:15,exercises:[],result:null},
+    {key:'core',label:'Gainage',kind:'circuit',exercises:[],result:{mode:'circuit',setsDone:3,setsTarget:3}}];
+  const record=sessionRecord({feedback:{},exercises:[]},{blocks});
+  const saved=record.feedback.workout.blocks;
+  assert.deepEqual(saved.map(b=>[b.key,b.completed]),[['warm',true],['b2',false],['core',true]]);
+  assert.equal(saved[1].result,null);
+  assert.equal(saved[0].result.minutesHeld,5);
+  assert.ok(Object.keys(record).every(key=>columns.has(key)));
+});
