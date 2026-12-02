@@ -107,7 +107,8 @@ const permutations = (arr) => {
 // recent : [{date, archetype}] seances des jours precedant la semaine.
 // todayIdx : jours < todayIdx sans seance sont passes (manques) et ne recoivent rien.
 // lastByType : {archetype: date} derniere fois que chaque type a ete fait (departage).
-export function planWeek({ goal = "hybride", slots = [], done = {}, pins = {}, recent = [], todayIdx = 0, lastByType = {} } = {}) {
+// avoidToday : types deconseilles pour la seance du jour (etat du jour : reprise, surcharge).
+export function planWeek({ goal = "hybride", slots = [], done = {}, pins = {}, recent = [], todayIdx = 0, lastByType = {}, avoidToday = [] } = {}) {
   const available = slots.filter((s) => s.available);
   const quota = weeklyQuota(goal, available.length);
   // Ce qui est fait ou epingle consomme le quota ; un type fait en plus ne le casse pas.
@@ -151,7 +152,8 @@ export function planWeek({ goal = "hybride", slots = [], done = {}, pins = {}, r
     // qui manquait le plus qui a deja ete fait (force et metabolique restent equilibres).
     const rank = (a) => toPlace.indexOf(a);
     const early = free.reduce((acc, s, i) => acc + rank(perm[i]) * (free.length - i) * 0.25, 0);
-    const total = sc.hard * 100 + sc.soft + early;
+    const avoidPenalty = free.reduce((acc, s, i) => acc + (s.idx === todayIdx && avoidToday.includes(perm[i]) ? 30 : 0), 0);
+    const total = sc.hard * 100 + sc.soft + early + avoidPenalty;
     if (!best || total < best.total) best = { total, perm, sc };
   }
   const plan = {};

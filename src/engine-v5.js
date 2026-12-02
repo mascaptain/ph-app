@@ -510,8 +510,9 @@ export const buildV5Program = (ctx = {}) => {
   const program = Array.from({ length: total }, (_, index) => {
     const cycleIndex = Math.floor(index / base.length);
     const step = microcycles[cycleIndex % microcycles.length][index % base.length];
-    // Une seule décharge dans le cycle complet, après neuf semaines de travail.
-    const deload = step.template === 9;
+    // La decharge n'est plus fixee en semaine 10 : elle est decidee par l'etat de fatigue
+    // (training-load.js) et appliquee a la seance du jour. templateDeload garde l'ancien mode.
+    const deload = !!ctx.templateDeload && step.template === 9;
     const local = { ...ctx, deload, previousHeroIds: [...previousHeroIds], heroUses };
     if (step.kind === "upper") return strengthDay("upper", local, step.template);
     if (step.kind === "lower") return strengthDay("lower", local, step.template);

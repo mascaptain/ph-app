@@ -417,6 +417,7 @@ import { v4Session, patternStrength } from "./engine.js";
 import { v5Session, v5SessionOfType } from "./engine-v5.js";
 import { planWeek, archetypeOfSession, ARCHETYPES, ARCHETYPE_LABEL } from "./week-planner.js";
 import { buildLoadProfile } from "./load-model.js";
+import { readiness, adaptDay } from "./training-load.js";
 import { circuitClock } from "./circuit-clock.js";
 import { sessionRecord } from "./session-record.js";
 import { sessionScore, parseVolume, repsOf } from "./session-score.js";
@@ -5247,7 +5248,8 @@ export default function SomaApp() {
   const weekPlanFor=(wo,swapsOverride)=>{
     if(!swapsOverride&&planCache[wo]) return planCache[wo];
     const {slots,done,pins}=weekState(wo,swapsOverride||profile?.session_swaps||{});
-    const res=planWeek({goal:"hybride",slots,done,pins,recent:recentFor(wo),todayIdx:wo===0?todayIdx():(wo<0?7:0),lastByType});
+    const res=planWeek({goal:"hybride",slots,done,pins,recent:recentFor(wo),todayIdx:wo===0?todayIdx():(wo<0?7:0),lastByType,
+      avoidToday:wo===0?readiness(sessions,todayKey()).avoid:[]});
     if(!swapsOverride) planCache[wo]=res;
     return res;
   };
@@ -5257,6 +5259,18 @@ export default function SomaApp() {
     let n=sessions.filter(x=>(!start||x.date>=start)&&archetypeOfSession(x)===arch).length;
     for(let w=0;w<=wo;w++){ Object.entries(weekPlanFor(w).plan).forEach(([k,v])=>{ if(v.status!=="done"&&v.archetype===arch&&(w<wo||Number(k)<idx)) n++; }); }
     return n;
+  };
+  // Etat du jour pour une date donnee. Pour un jour a venir, les seances prevues d'ici la
+  // sont supposees faites (charge type) : jeudi n'est pas une « reprise » si mardi est prevu.
+  const readinessAt=(date)=>{
+    const today=todayKey();
+    if(!isHybrid||date<=today) return readiness(sessions,date);
+    const planned=[];
+    for(let w=0;w<=Math.max(0,weekOffset+1)&&w<=6;w++){
+      Object.entries(weekPlanFor(w).plan).forEach(([k,v])=>{const d=programDate(Number(k),w);
+        if(v.status!=="done"&&d>=today&&d<date&&!sessions.some(x=>x.date===d)) planned.push({date:d,duration_seconds:3000,feedback:{global:3},exercises:[],planned:true});});
+    }
+    return readiness([...sessions,...planned],date);
   };
   const plannedTemplate=(dIdx,wo)=>{
     if(programDone||!isHybrid) return null;
@@ -5315,7 +5329,9 @@ export default function SomaApp() {
     if(!tpl) return rawDay;
     let c={...tpl,day:rawDay?.day};
     if(profile?.equipment?.length) c=adaptEquip(c,profile.equipment);
-    return personalizeDay(c,profile,sessionWeek,perf);
+    c=personalizeDay(c,profile,sessionWeek,perf);
+    // Etat du jour (reprise, surcharge, decharge) : volume, charges et duree ajustes.
+    return isHybrid?adaptDay(c,readinessAt(programDate(dIdx,wo)),sessions):c;
   };
   // Une séance maison ou personnelle s'ajoute comme un Hero : un bloc de plus
   // sous la séance du jour, joué par le lecteur adapté à son format.
@@ -5402,6 +5418,7 @@ export default function SomaApp() {
     let c={...pendingTemplate,day:trDay.day};
     if(profile?.equipment?.length) c=adaptEquip(c,profile.equipment);
     c=personalizeDay(c,profile,sessionWeek,perf);
+    if(isHybrid) c=adaptDay(c,readiness(sessions,trDate),sessions);
     const trTravel=log[`${trDate}__travel`]?.place;
     return trTravel?travelDay(c,trTravel,sessionIndex):c;
   })();
@@ -5778,6 +5795,11 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                       <div style={{fontSize:12,color:C.ink3,marginTop:3}}>{injuryReports.find(r=>r&&r.to===tabDate&&!r.completed_at)?.zones?.join(" · ")||"Zone non précisée"}</div>
                     </div>
                   )}
+                  {!isDayDone&&day&&day.readiness&&day.readiness.state!=="normal"&&(
+                    <div role="status" style={{background:C.accentSoft,border:`1px solid ${C.accent}`,borderRadius:16,padding:"12px 14px",marginBottom:12}}>
+                      <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>{day.readiness.label}</div>
+                      <div style={{fontSize:12.5,color:C.ink3,marginTop:2,lineHeight:1.45}}>{day.readiness.detail}</div>
+                    </div>)}
                   {!sessionActive?(
                     <div style={{display:"flex",gap:10,marginBottom:24}}>
                       {isDayDone?(
