@@ -416,6 +416,7 @@ import { noAccent, patternOf, tierOf, progOf, metaOf, unitOf, unitLabel } from "
 import { v4Session, patternStrength } from "./engine.js";
 import { v5Session, v5SessionOfType } from "./engine-v5.js";
 import { planWeek, archetypeOfSession, ARCHETYPES, ARCHETYPE_LABEL } from "./week-planner.js";
+import { buildLoadProfile } from "./load-model.js";
 import { circuitClock } from "./circuit-clock.js";
 import { sessionRecord } from "./session-record.js";
 import { sessionScore, parseVolume, repsOf } from "./session-score.js";
@@ -4400,6 +4401,7 @@ const v5CtxOf=(equipment,ctx)=>({
   scale:(ctx&&ctx.scale)||1,
   excluded:(ctx&&ctx.excluded)||[],
   total:(ctx&&ctx.total)||60,
+  loadProfile:(ctx&&ctx.loadProfile)||null,
 });
 const pendingSessionFor=(goal,sessionIndex,equipment,ctx)=>{
   // V5 pour l'objectif hybride (ancienne file par position, gardee pour les autres usages).
@@ -4627,6 +4629,7 @@ export default function SomaApp() {
   },[]);
   // Index des dernieres performances reelles, qui alimente la surcharge progressive.
   const perf=useMemo(()=>perfIndex(sessions),[sessions]);
+  const loadProfileMemo=useMemo(()=>buildLoadProfile(sessions,{now:todayKey()}),[sessions]);
   useEffect(()=>{perfRef.current=perf;},[perf]);
   const avatarPath=profile&&profile.avatar;
   useEffect(()=>{ let alive=true; (async()=>{
@@ -5214,7 +5217,8 @@ export default function SomaApp() {
     return slots;
   })();
   const isLate=overdueCount>0;
-  const engineCtx={frequency:trainingDaysPerWeek,rms:profile?.rms||{},perf,kbFeedback:kbFeedbackIndex(sessions),
+  // Profil de charge : 1RM estime de chaque exercice sur tout l'historique (load-model.js).
+  const engineCtx={frequency:trainingDaysPerWeek,rms:profile?.rms||{},perf,kbFeedback:kbFeedbackIndex(sessions),loadProfile:loadProfileMemo,
     strength:patternStrength(profile?.rms||{}),scale:engineScale(profile),equipment:profile?.equipment||[],
     excluded,total:totalSessions};
   // ─── Planificateur de semaine (objectif hybride) ──────────────────────────────

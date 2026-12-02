@@ -5,8 +5,8 @@ import { DB } from "./catalog.js";
 import { HEROES, heroFits } from "./heroes.js";
 import { metaOf } from "./classify.js";
 import { selectHeroCombination } from "./program-selection.js";
-import { heroLoad } from "./load-estimate.js";
-import { historyFor, FIRST_TIME } from "./strength-model.js";
+import { heroLoad, loadRef } from "./load-estimate.js";
+import { loadFor, harmonizeSession, heroKgFor } from "./load-model.js";
 import { familyOf, stationOf, refineDay } from "./session-quality.js";
 
 const find = (id) => DB.find((ex) => ex.id === id) || null;
@@ -33,52 +33,24 @@ const programEquipment = (equipment = []) => {
   // partiel ou des identifiants obsolètes ne doit jamais faire tomber l'application.
   return usable.length >= 4 && usable.some((eq) => eq === "bar" || eq === "db" || eq === "mc") ? usable : FULL_GYM;
 };
-const round = (eq, kg) => {
-  if (!(kg > 0)) return 0;
-  if (eq === "kb") return [6, 8, 10, 12, 16, 20, 24, 32].reduce((best, n) => Math.abs(n - kg) < Math.abs(best - kg) ? n : best, 6);
-  if (eq === "db") return Math.max(2, Math.round(kg / 2) * 2);
-  return Math.max(2.5, Math.round(kg / 2.5) * 2.5);
-};
 
 const prescribed = (ex, sets, reps, role, ctx, intensity = 1) => {
   if (!ex) return null;
-  // Ton historique sur l'exercice, ou sur son doublon du catalogue (même nom, même matériel).
-  const perf = historyFor(ctx.perf, ex);
-  const rm = historyFor(ctx.rms, ex);
-  let kg = ex.kg || 0;
-  if (ex.eq !== "bw" && kg > 0) {
-    if (perf && perf.kg > 0) {
-      const rpe=Number(perf.rpe);
-      // Sans RPE explicite, une série validée est considérée comme tolérée : le
-      // prochain pilier progresse d'un incrément, jamais en dessous hors décharge.
-      const factor=Number.isFinite(rpe) && rpe >= 10 ? .9 : Number.isFinite(rpe) && rpe >= 8 ? 1 : 1.025;
-      // Une charge tenue sur 5 reps ne se reprend pas telle quelle sur 10 (ni
-      // l'inverse) : on la ramène au nombre de répétitions prescrit (Epley).
-      const done=Number(perf.reps), target=parseInt(reps,10);
-      const repAdj=done>0 && target>0 && done!==target ? (1+done/30)/(1+target/30) : 1;
-      kg=perf.kg*factor*repAdj;
-      // Le pilier progresse d'un incrément au-dessus de la charge ÉQUIVALENTE aux
-      // reps du jour : comparer à la charge brute annulait la conversion (62,5 kg
-      // × 5 devenait 65 kg × 6 au lieu d'environ 62,5 kg × 6).
-      const base=perf.kg*repAdj;
-      if (role === "pillar" && !ctx.deload && (!Number.isFinite(rpe) || rpe <= 7) && kg <= base) kg=base+(ex.eq === "bar" ? 2.5 : 2);
-    }
-    // Un 1RM est un maximum : on le ramène au nombre de reps prescrit. Il était
-    // auparavant prescrit tel quel, soit une série de 5 à ta charge maximale.
-    else if (rm > 0) kg = rm / (1 + (parseInt(reps, 10) || 8) / 30) * intensity;
-    // Jamais fait : le rapport de force mesuré sur le même schéma (squat,
-    // charnière, poussée…) est plus juste que le seul gabarit.
-    // Jamais fait : force sur le même schéma mêlée à ta force globale
-    // (strength-model.js), un cran en dessous pour une première fois.
-    else kg *= ((ctx.strength && (ctx.strength[metaOf(ex).pattern] || ctx.strength._global)) || ctx.scale || 1) * FIRST_TIME;
-    // Les séances KB ne doivent pas rester figées à la même cloche et aux mêmes
-    // répétitions. Le bilan de la dernière séance KB pilote une progression
-    // prudente de la charge, indépendante des 1RM de barre.
+  // Charge : modele unique (load-model.js) — 1RM estime sur tout l'historique, pourcentage
+  // tire des reps et des reps gardees en reserve, plafond par construction. `intensity`
+  // n'est plus un coefficient arbitraire : le role fixe l'effort (force, KB, metabolique).
+  let kg = 0, load = null;
+  if (ex.eq !== "bw" && (ex.kg || 0) > 0) {
+    // Les séances KB ne doivent pas rester figées : le bilan de la dernière séance KB
+    // module la charge (ressenti, RPE), indépendamment des 1RM de barre.
     const kbFactor = ex.eq === "kb" && role === "density" ? (Number(ctx.kbLoadFactor) || 1) : 1;
-    kg = round(ex.eq, kg * (ctx.deload ? .85 : 1) * kbFactor);
+    load = loadFor(ex, { reps, role, deload: !!ctx.deload, factor: kbFactor }, ctx);
+    kg = load.kg;
   }
+  void intensity;
   // Densite hybride : pas de repos de trois minutes, meme sur le pilier.
-  return { ...ex, kg, sets, reps: String(reps), rest: role === "pillar" ? 120 : 60, role, v5: true };
+  return { ...ex, kg, sets, reps: String(reps), rest: role === "pillar" ? 120 : 60, role, v5: true,
+    ...(load && load.e1 ? { loadInfo: { e1: load.e1, pct: load.pct, source: load.source } } : {}) };
 };
 
 // Le bilan global et les RPE réellement enregistrés lors des séances KB sont la
@@ -190,7 +162,7 @@ const strengthDay = (kind, ctx, template = 0) => {
     });
   }
   return complete({ label: spec.label, short: upper ? "FOR · HAUT" : "FOR · BAS", muscle: spec.muscle,
-    salle: "full", warmupFocus: upper ? "haut" : "bas", exercises: work.filter(Boolean), abs: [], recommendedMode: "classique",
+    salle: "full", warmupFocus: upper ? "haut" : "bas", exercises: harmonizeSession(work.filter(Boolean)), abs: [], recommendedMode: "classique",
     badge: upper ? "Développé couché" : "Squat / hinge", archetype: upper ? "strength_upper" : "strength_lower",
     phase: ctx.deload ? "decharge" : "construction", variantKey: `${upper ? "upper" : "lower"}-${template}`, v5: true }, 36, template);
 };
@@ -287,6 +259,22 @@ const kbDay = (variant, ctx, template = 0) => {
   }, durationMin, template));
 };
 
+// Charge d'un mouvement de Hero : ta capacite aux reps du tour, jamais au-dessus de la
+// reference CrossFit (avant : 102 kg × 6 par tour au soulevé de terre, au-dessus du maximum).
+const heroMoveKg = (m, ctx) => {
+  // Materiel du mouvement tel que le Hero le prescrit : un power clean a 60 kg se fait a la
+  // barre, il ne doit pas etre calcule depuis une reference haltere.
+  const n = String(m && m.n || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const moveEq = /halt|dumbbell|\bdb\b/.test(n) ? "db" : /kettlebell|\bkb\b|swing|goblet|turkish/.test(n) ? "kb" : "bar";
+  const ref = m && m.kg > 0 ? loadRef(m.n, [moveEq]) : null;
+  if (ref && !ref.bw && !ref.fixed) {
+    const refEx = { ...ref, id: ref.id || `ref:${String(m.n).toLowerCase()}`, n: ref.id ? (find(ref.id) || {}).n || m.n : m.n };
+    const kg = heroKgFor(m.kg, parseInt(m.reps, 10) || 10, refEx, ctx);
+    if (kg != null) return kg;
+  }
+  return heroLoad(m, ctx);
+};
+
 const heroDay = (ctx, template = 0) => {
   const equipment = programEquipment(ctx.equipment || []), zones = ctx.injuryZones || [];
   // Un Hero automatique est un benchmark court et faisable, jamais un WOD long
@@ -316,7 +304,7 @@ const heroDay = (ctx, template = 0) => {
   const toBlock = (entry, blockIdx) => {
     const exercises = entry.moves.map((m, i) => ({ id: `hero_${entry.id}_${blockIdx}_${i}`, n: m.n, m: "Full body", eq: m.kg > 0 ? "bar" : "bw",
       // Charge de référence CrossFit ramenée à ta force, jamais au-dessus.
-      kg: heroLoad(m, ctx), rxKg: m.kg || 0,
+      kg: heroMoveKg(m, ctx), rxKg: m.kg || 0,
       sets: 1, reps: String(m.reps), rest: 0, role: "density", v5: true, blockIdx }));
     // Le chrono borne le Hero ; il ne cadence pas les mouvements. L'athlète
     // avance manuellement et valide ses tours, comme sur un chronomètre WOD.
@@ -545,7 +533,7 @@ export const buildV5Program = (ctx = {}) => {
 const CACHE = new Map();
 const v5Program = (ctx = {}) => {
   const key = JSON.stringify({ allowAdvancedHeroes:!!ctx.allowAdvancedHeroes, scale:ctx.scale||1, strength:ctx.strength||{}, equipment: ctx.equipment || [], total: ctx.total || 60,
-    rms: ctx.rms || {}, perf: ctx.perf || {}, kbFeedback: ctx.kbFeedback || {}, excluded: ctx.excluded || [], injuryZones: ctx.injuryZones || [] });
+    rms: ctx.rms || {}, perf: ctx.perf || {}, kbFeedback: ctx.kbFeedback || {}, excluded: ctx.excluded || [], injuryZones: ctx.injuryZones || [], loadProfile: ctx.loadProfile || null });
   let program = CACHE.get(key);
   if (!program) {
     program = buildV5Program(ctx);
