@@ -9,7 +9,9 @@ const PATTERN_RULES=[
   [/rameur|velo|corde a sauter|corde 3|course|sprint|burpee|mountain climber|jumping jack|assault|ski erg|wall ball/,"cardio"],
   [/traction|chin-?up|pull-?up|tirage vertical|lat pulldown|muscle-?up|front lever/,"pull_v"],
   [/rowing|row |row$|tirage horizontal|face pull|tirage buste/,"pull_h"],
-  [/souleve de terre|deadlift|romanian|good morning|hip thrust|glute bridge|swing|clean|snatch|kettlebell complex|sumo|turkish|get-?up|windmill/,"hinge"],
+  // RDL (« RDL haltères ») et leg curl sont des charnières : classés « squat » via le libellé
+  // musculaire « Fessiers », ils faisaient ajouter un second hinge en double (RDL barre).
+  [/souleve de terre|deadlift|romanian|\brdl\b|jambes tendues|roumain|leg curl|good morning|hip thrust|glute bridge|swing|clean|snatch|kettlebell complex|sumo|turkish|get-?up|windmill/,"hinge"],
   [/squat|fente|lunge|presse a cuisse|leg press|step-?up|pistol|box jump|hack|bulgare/,"squat"],
   [/curl|biceps/,"arm_pull"],
   [/triceps|kickback|skull|barre au front|extension.*bras|dips triceps/,"arm_push"],

@@ -7,6 +7,7 @@ import { metaOf } from "./classify.js";
 import { selectHeroCombination } from "./program-selection.js";
 import { heroLoad } from "./load-estimate.js";
 import { historyFor, FIRST_TIME } from "./strength-model.js";
+import { familyOf, stationOf, refineDay } from "./session-quality.js";
 
 const find = (id) => DB.find((ex) => ex.id === id) || null;
 const INJURY_RULES = {
@@ -194,6 +195,27 @@ const strengthDay = (kind, ctx, template = 0) => {
     phase: ctx.deload ? "decharge" : "construction", variantKey: `${upper ? "upper" : "lower"}-${template}`, v5: true }, 36, template);
 };
 
+// Une seance KB ne sert pas deux fois le meme geste (deux snatchs, deux carries) ni plus de
+// trois mouvements du meme schema : le mouvement fautif est remplace par un KB du catalogue
+// d'un schema moins charge, a la meme dose.
+const dedupeKb = (moves, { equipment, zones, excluded, ctx, response }) => {
+  const fam = new Set(), count = {}, out = [];
+  const pool = DB.filter((x) => x.eq === "kb" && has(x, equipment, zones, excluded));
+  moves.forEach((m) => {
+    const p = metaOf(m).pattern;
+    if (!fam.has(familyOf(m)) && (count[p] || 0) < 3) { out.push(m); fam.add(familyOf(m)); count[p] = (count[p] || 0) + 1; return; }
+    const alt = pool
+      .filter((x) => !fam.has(familyOf(x)) && !moves.some((y) => y.id === x.id) && !["cardio"].includes(metaOf(x).pattern) && (count[metaOf(x).pattern] || 0) < 2)
+      .sort((a, b) => (count[metaOf(a).pattern] || 0) - (count[metaOf(b).pattern] || 0) || a.id.localeCompare(b.id))[0];
+    if (!alt) { out.push(m); return; }
+    const q = metaOf(alt).pattern;
+    const reps = /m|s/i.test(String(m.reps)) && familyOf(alt) !== "carry" ? "10" : m.reps;
+    out.push(prescribed(alt, 1, kbRep(reps, 0, alt), "density", { ...ctx, kbLoadFactor: response.loadFactor }, .65));
+    fam.add(familyOf(alt)); count[q] = (count[q] || 0) + 1;
+  });
+  return out;
+};
+
 const kbDay = (variant, ctx, template = 0) => {
   const equipment = programEquipment(ctx.equipment || []), zones = ctx.injuryZones || [], excluded = ctx.excluded || [];
   const response = kbProgression(ctx);
@@ -234,7 +256,7 @@ const kbDay = (variant, ctx, template = 0) => {
   ];
   const index=(template+(variant === "capacity" ? 1 : 0))%plans.length;
   const profileIndex=index % 4;
-  const prescribedMoves=build(plans[index].flat(),repPlans[index].flat());
+  const prescribedMoves=dedupeKb(build(plans[index].flat(),repPlans[index].flat()),{equipment,zones,excluded,ctx,response});
   const kbProfiles = ["Technique & force", "Puissance & densité", "Unilatéral & stabilité", "Complexe & carry"];
   const profile = kbProfiles[profileIndex];
   // The training intent defines the block size and density, not a fixed three-slot UI.
@@ -257,12 +279,12 @@ const kbDay = (variant, ctx, template = 0) => {
   blocks.forEach((block, blockIdx) => block.exercises.forEach((ex) => { ex.blockIdx = blockIdx; }));
   const moves = blocks.flatMap((block) => block.exercises);
   const durationMin = blocks.reduce((sum, block) => sum + block.durationMin, 0);
-  return complete({
+  return refineDay(complete({
     label: "Kettlebell - Corps entier",
     short: "KB", muscle: "Kettlebell uniquement", salle: "full", warmupFocus: "bas", exercises: moves,
     abs: [], recommendedMode: "emom", metcon: true, totalMin: durationMin, timeCapMin: durationMin,
     emomMinutes: 15, badge: `3 blocs · ${profile}`, archetype: "kettlebell", variantKey: `${variant}-${template}`, v5: true, blocks,
-  }, durationMin, template);
+  }, durationMin, template));
 };
 
 const heroDay = (ctx, template = 0) => {
@@ -312,14 +334,30 @@ const heroDay = (ctx, template = 0) => {
 
 const conditioningDay = (ctx, template = 0, slot = 0) => {
   const equipment = programEquipment(ctx.equipment || []), zones = ctx.injuryZones || [], excluded = ctx.excluded || [];
-  const build = (slots, lane = 0) => slots.map(({ ids, reps }, slotIndex) => {
-    // Une même intention de conditionnement dispose de plusieurs voies. Cela
-    // conserve le pattern voulu tout en évitant de rejouer la même séance.
-    const offset = (lane + slotIndex) % ids.length;
-    const options = ids.slice(offset).concat(ids.slice(0, offset));
-    const ex = firstAvailable(options, equipment, zones, excluded);
-    return ex ? prescribed(ex, 1, reps, "density", ctx, .58) : null;
-  }).filter(Boolean);
+  // Etat de la seance : familles deja prises, schemas deja charges. Une option est retenue
+  // si elle n'ajoute ni doublon, ni second poste fixe dans le bloc, ni troisieme mouvement
+  // du meme schema ; sinon la premiere option disponible reste le repli.
+  const sessionFamilies = new Set(), patternCount = {};
+  const build = (slots, lane = 0) => {
+    const blockStations = new Set();
+    return slots.map(({ ids, reps }, slotIndex) => {
+      // Une même intention de conditionnement dispose de plusieurs voies. Cela
+      // conserve le pattern voulu tout en évitant de rejouer la même séance.
+      const offset = (lane + slotIndex) % ids.length;
+      const options = ids.slice(offset).concat(ids.slice(0, offset)).map(find).filter((x) => has(x, equipment, zones, excluded));
+      const fits = (x) => {
+        const st = stationOf(x), p = metaOf(x).pattern;
+        return !sessionFamilies.has(familyOf(x)) && !(st && blockStations.size >= 1 && !blockStations.has(st))
+          && (p === "cardio" || p === "core" || (patternCount[p] || 0) < 2);
+      };
+      const ex = options.find(fits) || options[0];
+      if (!ex) return null;
+      sessionFamilies.add(familyOf(ex));
+      const st = stationOf(ex); if (st) blockStations.add(st);
+      const p = metaOf(ex).pattern; patternCount[p] = (patternCount[p] || 0) + 1;
+      return prescribed(ex, 1, reps, "density", ctx, .58);
+    }).filter(Boolean);
+  };
   // Rotation de patterns et d'outils : le conditionnement hybride n'est ni une
   // sortie cardio, ni une copie de la seance kettlebell.
   const variants = [
@@ -341,7 +379,7 @@ const conditioningDay = (ctx, template = 0, slot = 0) => {
     [
       { label: "Bloc 1 · Consolidation athlétique", kind: "amrap", slots: [{ ids: ["cd01", "x122"], reps: "45s" }, { ids: ["db15", "kb12"], reps: "10" }, { ids: ["bw07", "bw04"], reps: "10" }] },
       { label: "Bloc 2 · Force sous cadence", kind: "emom", slots: [{ ids: ["kb08", "db17"], reps: "8" }, { ids: ["mc02", "db06"], reps: "10" }, { ids: ["cd05", "x111"], reps: "35s" }] },
-      { label: "Bloc 3 · Moteur complet", kind: "amrap", slots: [{ ids: ["cd07", "cd04"], reps: "10" }, { ids: ["kb10", "kb17"], reps: "30m" }, { ids: ["db11", "mc04"], reps: "10" }] },
+      { label: "Bloc 3 · Moteur complet", kind: "amrap", slots: [{ ids: ["cd07", "cd04"], reps: "10" }, { ids: ["kb10", "kb17"], reps: "30m" }, { ids: ["db11", "mc04", "kb01", "db10"], reps: "10" }] },
     ],
   ];
   // "slot" distingue aussi les deux conditionnements d'une semaine à 7 jours.
@@ -359,9 +397,9 @@ const conditioningDay = (ctx, template = 0, slot = 0) => {
     return { label: spec.label, kind: spec.kind, execution: spec.kind === "amrap" ? "manual_rounds" : "guided", durationMin: 15, cadenceSec: spec.kind === "emom" ? 60 : 0, rounds: spec.kind === "emom" ? 5 : 0, exercises };
   });
   const exercises = blocks.flatMap((block) => block.exercises);
-  return complete({ label: "Conditionnement - Corps entier", short: "COND · HYB", muscle: "Cardio · Charge · Poids du corps",
+  return refineDay(complete({ label: "Conditionnement - Corps entier", short: "COND · HYB", muscle: "Cardio · Charge · Poids du corps",
     salle: "full", warmupFocus: "full", exercises, abs: [], recommendedMode: "amrap", metcon: true,
-    timeCapMin: 45, emomMinutes: 15, badge: "3 blocs", archetype: "conditioning", variantKey: `conditioning-${programmedTemplate}`, v5: true, blocks }, 45, programmedTemplate);
+    timeCapMin: 45, emomMinutes: 15, badge: "3 blocs", archetype: "conditioning", variantKey: `conditioning-${programmedTemplate}`, v5: true, blocks }, 45, programmedTemplate));
 };
 
 // ─── CONTRATS DU MOTEUR ─────────────────────────────────────────────────────
