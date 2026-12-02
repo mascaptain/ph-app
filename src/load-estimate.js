@@ -25,7 +25,8 @@ const REFS = [
   [/renegade/, ["x053"]],
   [/bent.?over|buste penche|rowing|row\b|rows\b/, ["x046", "x018", "kb11"]],
   [/\brdl\b|roumain|romanian|jambes tendues/, ["x035", "x007"]],
-  [/souleve de terre|deadlift/, ["x007", "x035"]],
+  // « Soulevé de terre » pointait vers le soulevé roumain (x007) : la charge partait du RDL.
+  [/souleves? de terre|deadlifts?/, ["bb04", "x005", "x035"]],
   [/front squat/, ["x060", "x002"]],
   [/thruster/, ["x054", "x027"]],
   [/push press/, ["kb05", "x017"]],
