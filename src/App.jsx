@@ -417,6 +417,7 @@ import { v4Session, patternStrength } from "./engine.js";
 import { v5Session } from "./engine-v5.js";
 import { circuitClock } from "./circuit-clock.js";
 import { sessionRecord } from "./session-record.js";
+import { sessionScore, parseVolume, repsOf } from "./session-score.js";
 import { pauseOn, projectedEnd, shiftDate } from "./training-pause.js";
 import PauseSettings from "./PauseSettings.jsx";
 import WorkoutComposer from "./WorkoutComposer.jsx";
@@ -1415,7 +1416,8 @@ function SessionSettingsSheet({day,curMode,onClose,onApply,swapOptions=[],swappe
       </div>}
       <div style={{fontSize:11.5,color:C.ink4,marginBottom:18}}>Ces réglages ne s'appliquent qu'à cette séance, pas au reste du programme.</div>
       <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".08em",marginBottom:10}}>Format</div>
-      <div style={{display:"flex",gap:8,marginBottom:22}}>{[["classique","Classique"],["amrap","AMRAP"],["emom","EMOM"]].map(([m,l])=><div key={m} style={{flex:1}}><Chip on={mode===m} label={l} onTap={()=>setMode(m)}/></div>)}</div>
+      {day&&day.metcon&&day.v5?<div style={{fontSize:12.5,color:C.ink4,marginBottom:22}}>Chaque bloc a son propre mode : ouvre un bloc puis « Réglages » pour changer son mode, sa durée, ses doses et ses charges.</div>
+      :<div style={{display:"flex",gap:8,marginBottom:22}}>{[["classique","Classique"],["amrap","AMRAP"],["emom","EMOM"]].map(([m,l])=><div key={m} style={{flex:1}}><Chip on={mode===m} label={l} onTap={()=>setMode(m)}/></div>)}</div>}
       <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".08em",marginBottom:10}}>Blessure — zone à éviter</div>
       <div style={{display:"flex",flexWrap:"wrap",gap:8,marginBottom:22}}>{ZONES.map(([k,l])=><Chip key={k} on={injury.indexOf(k)>=0} label={l} onTap={()=>tog(injury,setInjury,k)}/>)}</div>
       <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".08em",marginBottom:10}}>Équipement</div>
@@ -1444,7 +1446,131 @@ function InjuryReportSheet({onClose,onReport}) {
     </div>
   </div>;
 }
-function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log,onLogSet,sDate,blockNo,blockCount}) {
+// ─── Reglages par bloc ───────────────────────────────────────────────────────
+// Les reglages d'un bloc (mode, duree, dose, charge) sont ecrits dans le journal du jour
+// (`${sDate}__cfg_b<i>`) et appliques par-dessus la seance prevue. La charge modifiee part
+// ensuite avec les series enregistrees : c'est elle que le moteur relit la fois suivante.
+const applyBlockSettings=(day,log,sDate)=>{
+  if(!day||!day.metcon||!Array.isArray(day.blocks)) return day;
+  let changed=false;
+  const blocks=day.blocks.map((b,i)=>{
+    const cfg=log&&log[`${sDate}__cfg_b${i}`];
+    if(!cfg||cfg.reset) return b;
+    changed=true;
+    const mode=(cfg.mode==="emom"||cfg.mode==="amrap")?cfg.mode:b.kind;
+    const durationMin=Math.max(1,Math.min(60,Math.round(Number(cfg.durationMin)||b.durationMin||12)));
+    const exercises=(b.exercises||[]).map(ex=>{
+      const m=(cfg.moves||{})[ex.id]; if(!m) return ex;
+      const kg=Number(m.kg);
+      return {...ex,...(m.reps!=null&&String(m.reps).trim()!==""?{reps:String(m.reps).trim()}:{}),...(m.kg!=null&&m.kg!==""&&Number.isFinite(kg)&&kg>=0?{kg}:{})};
+    });
+    return {...b,kind:mode,durationMin,execution:mode==="emom"?"guided":"manual_rounds",cadenceSec:mode==="emom"?60:0,
+      rounds:mode==="emom"?Math.max(1,Math.round(durationMin/Math.max(1,exercises.length))):0,customized:true,exercises};
+  });
+  if(!changed) return day;
+  return {...day,blocks,exercises:blocks.flatMap((b,bi)=>b.exercises.map(x=>({...x,blockIdx:bi})))};
+};
+
+function BlockSettingsSheet({block,reasonOf,onSave,onReset,onClose}){
+  const[mode,setMode]=useState(block.kind==="emom"?"emom":"amrap");
+  const[dur,setDur]=useState(Math.round(Number(block.durationMin)||12));
+  const[moves,setMoves]=useState(()=>Object.fromEntries((block.exercises||[]).map(x=>[x.id,{reps:String(x.reps??""),kg:x.kg>0?String(x.kg):""}])));
+  const setMove=(id,patch)=>setMoves(m=>({...m,[id]:{...m[id],...patch}}));
+  const field={font:"inherit",fontSize:15,fontWeight:600,color:C.ink,border:`1px solid ${C.s3}`,borderRadius:10,padding:"8px 10px",width:96,textAlign:"right",background:C.bg};
+  const modeBtn=(m,l)=>(<Tap key={m} label={`Mode ${l}`} onTap={()=>setMode(m)} style={{flex:1,padding:"12px",borderRadius:12,background:mode===m?C.accent:C.s2,display:"flex",justifyContent:"center"}}>
+    <span style={{fontSize:14,fontWeight:600,color:mode===m?C.onAccent:C.ink3}}>{l}</span></Tap>);
+  return(
+    <div role="dialog" aria-label={`Réglages ${block.label}`} style={{position:"fixed",inset:0,background:"rgba(0,0,0,.45)",zIndex:Z.fullscreen+60,display:"flex",alignItems:"flex-end",justifyContent:"center",animation:`fadeIn 200ms ${EO} both`}}
+      onClick={(ev)=>{if(ev.target===ev.currentTarget)onClose();}}>
+      <div style={{width:"100%",maxWidth:600,maxHeight:"92vh",overflowY:"auto",background:C.bg,borderTopLeftRadius:22,borderTopRightRadius:22,padding:"22px 20px calc(22px + env(safe-area-inset-bottom))",fontFamily:F,animation:`sheetIn ${DUR.modal} ${ED} both`}}>
+        <div style={{fontSize:21,fontWeight:600,color:C.ink}}>Réglages du bloc</div>
+        <div style={{fontSize:12.5,color:C.ink4,marginTop:4,marginBottom:16}}>{block.label} · s'applique à ce bloc, aujourd'hui.</div>
+        <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".1em",marginBottom:8}}>Mode</div>
+        <div style={{display:"flex",gap:8,marginBottom:6}}>{modeBtn("amrap","AMRAP")}{modeBtn("emom","EMOM")}</div>
+        <div style={{fontSize:12,color:C.ink4,marginBottom:14}}>{mode==="amrap"?"Un seul chrono, validation libre, pas de repos imposé.":"Un mouvement par minute, le reste de la minute est le repos."}</div>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0",borderTop:`1px solid ${C.s2}`}}>
+          <span style={{fontSize:14,color:C.ink2}}>Durée</span>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <Tap label="Moins une minute" onTap={()=>setDur(d=>Math.max(1,d-1))} style={{width:36,height:36,borderRadius:12,background:C.s2,display:"flex",alignItems:"center",justifyContent:"center"}}><span style={{fontSize:18,fontWeight:600,color:C.ink2}}>−</span></Tap>
+            <span style={{minWidth:54,textAlign:"center",fontSize:16,fontWeight:600,color:C.ink}}>{dur} min</span>
+            <Tap label="Plus une minute" onTap={()=>setDur(d=>Math.min(60,d+1))} style={{width:36,height:36,borderRadius:12,background:C.s2,display:"flex",alignItems:"center",justifyContent:"center"}}><span style={{fontSize:18,fontWeight:600,color:C.ink2}}>+</span></Tap>
+          </div>
+        </div>
+        <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".1em",margin:"16px 0 4px"}}>Mouvements</div>
+        {(block.exercises||[]).map(x=>{const mv=moves[x.id]||{};const loaded=x.eq!=="bw"&&x.eq!=="cd";return(
+          <div key={x.id} style={{padding:"10px 0",borderTop:`1px solid ${C.s2}`}}>
+            <div style={{fontSize:14.5,fontWeight:600,color:C.ink,marginBottom:8}}>{x.n}</div>
+            <div style={{display:"flex",gap:10,alignItems:"center",justifyContent:"space-between"}}>
+              <label style={{display:"flex",alignItems:"center",gap:8,fontSize:13,color:C.ink3}}>Dose
+                <input aria-label={`Dose ${x.n}`} value={mv.reps} onChange={ev=>setMove(x.id,{reps:ev.target.value})} style={field}/></label>
+              {loaded&&<label style={{display:"flex",alignItems:"center",gap:8,fontSize:13,color:C.ink3}}>Charge (kg)
+                <input aria-label={`Charge ${x.n}`} inputMode="decimal" type="number" min="0" step="0.5" value={mv.kg} onChange={ev=>setMove(x.id,{kg:ev.target.value})} style={field}/></label>}
+            </div>
+            {loaded&&<div style={{fontSize:11.5,color:C.ink4,marginTop:6}}>{reasonOf(x)}</div>}
+          </div>);})}
+        <div style={{display:"flex",gap:10,marginTop:18}}>
+          <Tap onTap={onClose} style={{flex:1,padding:"15px",borderRadius:12,background:C.s2,display:"flex",justifyContent:"center"}}><span style={{fontSize:15,fontWeight:600,color:C.ink3}}>Annuler</span></Tap>
+          <Tap onTap={()=>onSave({mode,durationMin:dur,moves})} style={{flex:2,padding:"15px",borderRadius:12,background:C.accent,display:"flex",justifyContent:"center"}}><span style={{fontSize:15,fontWeight:600,color:C.onAccent}}>Enregistrer</span></Tap>
+        </div>
+        {block.customized&&<Tap onTap={onReset} style={{marginTop:10,padding:"12px",display:"flex",justifyContent:"center"}}><span style={{fontSize:13.5,fontWeight:600,color:C.ink4}}>Revenir au bloc prévu</span></Tap>}
+      </div>
+    </div>);
+}
+
+// Composants du lecteur de bloc, definis HORS de CircuitPlayer. Definis a l'interieur,
+// ils etaient recrees a chaque rendu : React demontait puis remontait les boutons a
+// chaque tick du chrono (une fois par seconde). Sur iPhone le doigt qui se leve est
+// rattache a l'ancien bouton, deja detruit : le tap etait perdu ("Suivant" ne repondait pas).
+const RING=54,CIRC=2*Math.PI*RING;
+const Ring=({pct,value,label})=>{const safePct=Number.isFinite(Number(pct))?Math.max(0,Math.min(1,Number(pct))):0;return(
+  <div style={{position:"relative",width:158,height:158,margin:"0 auto"}}>
+    <svg width="158" height="158" viewBox="0 0 132 132" style={{transform:"rotate(-90deg)"}}>
+      <circle cx="66" cy="66" r={RING} fill="none" stroke={C.s2} strokeWidth="9"/>
+      <circle cx="66" cy="66" r={RING} fill="none" stroke={C.done} strokeWidth="9" strokeLinecap="round"
+        strokeDasharray={CIRC} strokeDashoffset={CIRC*(1-safePct)}
+        style={{transition:`stroke-dashoffset 900ms linear`}}/>
+    </svg>
+    <div style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3}}>
+      <span style={{fontSize:34,fontWeight:600,color:C.ink,letterSpacing:"-.03em",fontVariantNumeric:"tabular-nums"}}>{value}</span>
+      <span style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".1em"}}>{label}</span>
+    </div>
+  </div>
+);};
+const TourBar=({d,t})=>(
+  <div style={{display:"flex",gap:5}}>
+    {Array.from({length:Math.max(1,safeSeconds(t,1))},(_,i)=>(
+      <div key={i} style={{flex:1,height:5,borderRadius:3,background:i<d?C.done:C.s3,transition:`background 200ms ${EO}`}}/>
+    ))}
+  </div>
+);
+const Dots=({n,at})=>(
+  <div style={{display:"flex",gap:6,justifyContent:"center"}}>
+    {Array.from({length:n},(_,i)=>(
+      <div key={i} style={{width:i===at?10:8,height:i===at?10:8,borderRadius:"50%",
+        background:i<at?C.done:i===at?C.ink4:C.s4,transition:`all 200ms ${EO}`}}/>
+    ))}
+  </div>
+);
+const exSub=(e)=>{if(!e)return "";const r=String(e.reps??"");const q=/^\d+$/.test(r)?`${r} reps`:r;return [e.kg>0?e.kg+" kg":"",q].filter(Boolean).join(" · ");};
+const Now=({ex,sub})=>(
+  <div style={{textAlign:"center"}}>
+    <div style={{fontSize:34,fontWeight:600,color:C.ink,letterSpacing:"-.02em",lineHeight:1.15}}>{ex?ex.n:"—"}</div>
+    <div style={{fontSize:15,color:C.ink3,marginTop:6,fontVariantNumeric:"tabular-nums"}}>{sub}</div>
+  </div>
+);
+const NextUp=({label,ex})=> ex?(
+  <div style={{background:C.s1,borderRadius:22,padding:"12px 15px",display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
+    <span style={{fontSize:12.5,color:C.ink4,flexShrink:0}}>{label}</span>
+    <span style={{fontSize:15,fontWeight:600,color:C.ink,textAlign:"right"}}>{ex.n}</span>
+  </div>
+):null;
+const Btn=({label,act,bg,fg,flex})=>(
+  <Tap onTap={act} style={{flex:flex??1,padding:flex===0?"16px 18px":"16px",borderRadius:12,background:bg||C.accent,display:"flex",alignItems:"center",justifyContent:"center"}}>
+    <span style={{fontSize:15,fontWeight:600,color:fg||(bg===C.done?C.onDark:C.onAccent)}}>{label}</span>
+  </Tap>
+);
+
+function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log,onLogSet,sDate,blockNo,blockCount,onBlockDone,onSettings}) {
   const BLK=(blocks&&blocks.length)?blocks:[{label:mode==="amrap"?"AMRAP":"EMOM",kind:mode,exercises:exos||[],durationMin:defMin||(mode==="amrap"?12:Math.max((exos||[]).length,8))}];
   const [bi,setBi]=useState(startBlock||0);
   const cur=BLK[Math.min(bi,BLK.length-1)]||{exercises:[]};
@@ -1453,6 +1579,10 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
   // volontaire des mouvements/tours ; aucune distance ou série ne devient une
   // "minute" fictive.
   const manualRounds=kind==="amrap";
+  // Identite du bloc : chaque bloc a SA sauvegarde de chrono et SON resultat. Avant, tous les
+  // blocs ouverts a part (echauffement, apprentissage, gainage) etaient le "bloc 0" d'une meme
+  // cle par jour : ouvrir le gainage pouvait reprendre le chrono d'un autre bloc.
+  const bkey=String(cur.key||(BLK.length>1?`b${bi}`:(cur.label||"bloc"))).replace(/[^\w-]+/g,"_");
   const cexos=cur.exercises||[];
   const lastBlock=bi>=BLK.length-1;
   const [running,setRunning]=useState(false);
@@ -1461,6 +1591,10 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
   const [si,setSi]=useState(0);
   const [stour,setStour]=useState(1);
   const [resting,setResting]=useState(0);
+  // Rien ne tourne a l'ouverture d'un bloc : ecran "Pret" puis bouton Demarrer, pour TOUS les modes.
+  const [armed,setArmed]=useState(false);
+  const [prep,setPrep]=useState(0);
+  const prepRef=useRef(null);
   // Pour le temps : durée réelle, figée quand le dernier tour est validé.
   const [forTime,setForTime]=useState(null);
   const target=Number(cur.targetRounds)||0;
@@ -1475,24 +1609,28 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
     const t=setInterval(()=>setTick(x=>x+1),1000);
     return ()=>clearInterval(t);
   },[kind]);
-  useEffect(()=>()=>clearInterval(holdRef.current),[]);
+  useEffect(()=>()=>{clearInterval(holdRef.current);clearInterval(prepRef.current);},[]);
   const ref=useRef(null); const lastMin=useRef(0); const lastStep=useRef(0); const restRef=useRef(null); const restEndRef=useRef(null); const recoveryRef=useRef("");
   const occRef=useRef({});
   const logOccurrence=(ex)=>{
     if(!ex||!onLogSet||!sDate) return;
     const cnt=occRef.current[ex.id]||0;
     occRef.current[ex.id]=cnt+1;
-    onLogSet(`${sDate}_${ex.id}_s${cnt}`,{done:true,weight:ex.kg||0,reps:Number(String(ex.reps||"0").replace(/\D+/g,""))||0,date:sDate});
+    onLogSet(`${sDate}_${ex.id}_s${cnt}`,{done:true,weight:ex.kg||0,reps:repsOf(ex.reps),date:sDate});
   };
   const durMin=Math.max(1,safeSeconds(cur.durationMin||defMin||(kind==="amrap"?12:Math.max(cexos.length,8))));
   const total=safeSeconds(durMin*60);
-  const timerKey=`${sDate}__circuit_timer`;
+  const timerKey=`${sDate}__circuit_timer_${bkey}`;
   const supTours=cur.tours||(cexos[0]&&cexos[0].groupTours)||(cexos[0]&&cexos[0].sets)||4;
   useEffect(()=>()=>{clearInterval(ref.current);clearInterval(restRef.current);},[]);
   useEffect(()=>{
     clearInterval(ref.current);clearInterval(restRef.current);
     runningRef.current=false;
     setRunning(false);setElapsed(0);setRounds(0);setSi(0);setStour(1);setResting(0);setForTime(null);clearInterval(holdRef.current);setHold(0);blockStartRef.current=Date.now();lastMin.current=0;
+    clearInterval(prepRef.current);setPrep(0);setArmed(false);
+    // La remise a zero doit autoriser une nouvelle reprise : sous React StrictMode les effets
+    // sont joues deux fois, et la reprise du chrono sauvegarde etait sinon ignoree au second passage.
+    recoveryRef.current="";
     // Le compteur d'occurrences repartait de zero a chaque ouverture du lecteur : reprendre un
     // bloc interrompu reecrivait par-dessus les tours deja valides. On repart de ce qui est
     // reellement enregistre dans le log.
@@ -1507,16 +1645,19 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
   const finalizeAutoBlock=()=>{
     if(!sDate||!onLogSet||!(kind==="emom"||kind==="amrap")) return;
     if(manualRounds){
-      onLogSet(`${sDate}__block_${bi}`,{kind:"block_complete",block:bi,completed:true,date:sDate});
+      onLogSet(`${sDate}__block_${bkey}`,{kind:"block_complete",block:bi,completed:true,date:sDate});
       return;
     }
-    for(let minute=0;minute<durMin;minute+=1){
+    // Seules les minutes reellement ecoulees sont reconciliees : un EMOM arrete a la
+    // minute 4 n'enregistre plus les 15 minutes prevues.
+    const upto=Math.min(durMin,Math.floor((elRef.current||0)/60));
+    for(let minute=0;minute<upto;minute+=1){
       const ex=cexos.length?cexos[minute%cexos.length]:null;
       if(!ex||!ex.id) continue;
-      const expected=Math.floor((durMin-1-minute)/Math.max(1,cexos.length))+1;
+      const expected=Math.floor((upto-1-minute)/Math.max(1,cexos.length))+1;
       while((occRef.current[ex.id]||0)<expected) logOccurrence(ex);
     }
-    onLogSet(`${sDate}__block_${bi}`,{kind:"block_complete",block:bi,completed:true,date:sDate});
+    onLogSet(`${sDate}__block_${bkey}`,{kind:"block_complete",block:bi,completed:true,date:sDate});
   };
   const returnToList=()=>{
     clearInterval(ref.current);clearInterval(restRef.current);
@@ -1527,7 +1668,40 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
   // Fin de bloc : on ne passe plus directement au suivant. Le ressenti est demande ici,
   // et il pilote la charge des prochaines seances - c'est ce qui rend le coach dynamique.
   const [debrief,setDebrief]=useState(false);
-  const finishBlock=()=>{clearInterval(ref.current);clearInterval(restRef.current);finalizeAutoBlock();setRunning(false);setDebrief(true);};
+  // Valeurs vivantes lues par les fins de bloc declenchees depuis un setTimeout/setInterval,
+  // dont la fermeture date d'un rendu precedent.
+  const liveRef=useRef({});
+  liveRef.current={rounds,si,stour,forTime};
+  const [result,setResult]=useState(null);
+  // Resultat STRUCTURE du bloc, enregistre dans le journal : c'est lui qui barre la carte,
+  // alimente le bilan et la note. Avant, un bloc metcon ne laissait que des occurrences.
+  const resultFor=(over={})=>{
+    const L=liveRef.current;
+    const base=kind==="amrap"?{rounds:L.rounds||0,extraMoves:L.si||0,forTimeSec:L.forTime??null,targetRounds:target||0}
+      :kind==="emom"?{minutesHeld:Math.min(durMin,Math.floor((elRef.current||0)/60)),minutesTotal:durMin}
+      :{setsDone:Math.min(supTours,L.stour||0),setsTarget:supTours};
+    return {kind:"block_result",blockKey:bkey,label:cur.label||"",mode:kind,
+      durationMin:(kind==="amrap"||kind==="emom")?durMin:0,exercises:cexos.length,...base,...over,completed:true,date:sDate};
+  };
+  const saveResult=(res)=>{ setResult(res); if(onLogSet&&sDate) onLogSet(`${sDate}__result_${bkey}`,res); onBlockDone&&onBlockDone(res); };
+  const finishBlock=(over)=>{clearInterval(ref.current);clearInterval(restRef.current);finalizeAutoBlock();runningRef.current=false;setRunning(false);saveResult(resultFor(over));setDebrief(true);};
+  const arm=()=>{
+    if(armed) return;
+    unlockAudio(); setArmed(true);
+    let n=5; setPrep(n); signalCountdown(n);
+    clearInterval(prepRef.current);
+    prepRef.current=setInterval(()=>{
+      n-=1;
+      if(n<=0){
+        clearInterval(prepRef.current); setPrep(0);
+        if(kind==="amrap"||kind==="emom") startTimer(null,0);
+        else { blockStartRef.current=Date.now(); play("top"); buzz(30); }
+        return;
+      }
+      signalCountdown(n); setPrep(n);
+    },1000);
+  };
+  const cancelPrep=()=>{clearInterval(prepRef.current);setPrep(0);setArmed(false);};
   const submitDebrief=(rpe)=>{
     if(rpe&&sDate&&onLogSet) (cexos||[]).forEach(e=>{ if(e&&e.id) onLogSet(`${sDate}_${e.id}_rpe`,{rpe,date:sDate}); });
     setDebrief(false); goNext();
@@ -1555,14 +1729,14 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
     setRunning(true); runningRef.current=true; elRef.current=safeElapsed; lastMin.current=Math.floor(safeElapsed/60);
     startedAtRef.current=startAt;
     persistTimer({startedAt:startedAtRef.current,running:true});
-    const tt=total,isEmom=kind==="emom",isAmrap=kind==="amrap";
+    const tt=total,isEmom=kind==="emom";
     // Les AMRAP de conditionnement/KB sont guidés : une seule transition par
     // minute. Les Hero gardent execution=manual_rounds et ne sont jamais ici.
     // Un bloc de travail fait toujours avancer UNE fois par minute. Un AMRAP à
     // trois exercices signifie donc 5 tours sur 15 min, jamais 3 bascules/min.
-    const cadence=isEmom||(isAmrap&&!manualRounds)?60:0;
+    // Seul l'EMOM avance a la minute. Un AMRAP est libre : chrono global, validation a la main.
+    const cadence=isEmom?60:0;
     lastStep.current=cadence?Math.floor(safeElapsed/cadence):0;
-    if(isAmrap&&!manualRounds&&cexos.length){ setSi(lastStep.current%cexos.length); setRounds(Math.floor(lastStep.current/cexos.length)); }
     ref.current=setInterval(()=>{
       const snapshot=circuitClock({kind,startedAt:startedAtRef.current,durationSec:tt});
       const n=snapshot.elapsed;
@@ -1579,7 +1753,6 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
           for(let completed=lastStep.current;completed<step;completed++)
             logOccurrence(cexos.length?cexos[completed%cexos.length]:null);
           lastStep.current=step; lastMin.current=Math.floor(n/60);
-          if(isAmrap){ setSi(cexos.length?step%cexos.length:0); setRounds(cexos.length?Math.floor(step/cexos.length):0); }
           play("top"); buzz(60);
         }
       }
@@ -1604,14 +1777,18 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
     recoveryRef.current=recoveryKey;
     if(saved.phase==="rest"&&saved.restEndAt){
       const endAt=Number(saved.restEndAt);
-      if(Number.isFinite(endAt)&&endAt>Date.now()) startRest(Math.ceil((endAt-Date.now())/1000),endAt);
+      if(Number.isFinite(endAt)&&endAt>Date.now()){ setArmed(true); startRest(Math.ceil((endAt-Date.now())/1000),endAt); }
       return;
     }
     if(!saved.running) return;
     const startedAt=Number(saved.startedAt);
     if(!Number.isFinite(startedAt)||startedAt<=0){ persistTimer({elapsed:0,running:false,invalid:true}); return; }
     const recovered=Math.min(total,safeSeconds((Date.now()-startedAt)/1000));
-    if(recovered>=total){ finalizeAutoBlock(); setElapsed(total); elRef.current=total; lastMin.current=Math.floor(total/60); setDebrief(true); return; }
+    setArmed(true);
+    // AMRAP repris : les tours et le mouvement en cours se deduisent des mouvements deja valides.
+    let amrapOver;
+    if(kind==="amrap"&&cexos.length){ const tot=cexos.reduce((a,x)=>a+(occRef.current[x.id]||0),0); amrapOver={rounds:Math.floor(tot/cexos.length),extraMoves:tot%cexos.length}; setRounds(amrapOver.rounds); setSi(amrapOver.extraMoves); }
+    if(recovered>=total){ setElapsed(total); elRef.current=total; lastMin.current=Math.floor(total/60); finishBlock(amrapOver); return; }
     setElapsed(recovered); elRef.current=recovered; lastMin.current=Math.floor(recovered/60);
     startTimer(startedAt,recovered);
   },[bi,log,total]);
@@ -1658,7 +1835,7 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
       clearInterval(ref.current);runningRef.current=false;setRunning(false);
       const t=Math.min(total,elRef.current);setForTime(t);
       persistTimer({elapsed:t,running:false,completed:true,forTime:t});
-      if(onLogSet&&sDate) onLogSet(`${sDate}__block_${bi}_time`,{kind:"for_time",block:bi,seconds:t,date:sDate});
+      if(onLogSet&&sDate) onLogSet(`${sDate}__block_${bkey}_time`,{kind:"for_time",block:bi,seconds:t,date:sDate});
       setTimeout(()=>finishBlock(),700);
     }
   };
@@ -1679,54 +1856,6 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
   // l'exercice EN COURS en grand, la progression en tours, et ce qui vient ensuite.
   // L'ancienne liste de tous les exercices du bloc obligeait a chercher sa ligne en plein
   // effort, et ses cases a cocher n'etaient qu'un decor : elles n'ecrivaient rien.
-  const RING=54,CIRC=2*Math.PI*RING;
-  const Ring=({pct,value,label})=>{const safePct=Number.isFinite(Number(pct))?Math.max(0,Math.min(1,Number(pct))):0;return(
-    <div style={{position:"relative",width:158,height:158,margin:"0 auto"}}>
-      <svg width="158" height="158" viewBox="0 0 132 132" style={{transform:"rotate(-90deg)"}}>
-        <circle cx="66" cy="66" r={RING} fill="none" stroke={C.s2} strokeWidth="9"/>
-        <circle cx="66" cy="66" r={RING} fill="none" stroke={C.done} strokeWidth="9" strokeLinecap="round"
-          strokeDasharray={CIRC} strokeDashoffset={CIRC*(1-safePct)}
-          style={{transition:`stroke-dashoffset 900ms linear`}}/>
-      </svg>
-      <div style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3}}>
-        <span style={{fontSize:34,fontWeight:600,color:C.ink,letterSpacing:"-.03em",fontVariantNumeric:"tabular-nums"}}>{value}</span>
-        <span style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".1em"}}>{label}</span>
-      </div>
-    </div>
-  );};
-  const TourBar=({d,t})=>(
-    <div style={{display:"flex",gap:5}}>
-      {Array.from({length:Math.max(1,safeSeconds(t,1))},(_,i)=>(
-        <div key={i} style={{flex:1,height:5,borderRadius:3,background:i<d?C.done:C.s3,transition:`background 200ms ${EO}`}}/>
-      ))}
-    </div>
-  );
-  const Dots=({n,at})=>(
-    <div style={{display:"flex",gap:6,justifyContent:"center"}}>
-      {Array.from({length:n},(_,i)=>(
-        <div key={i} style={{width:i===at?10:8,height:i===at?10:8,borderRadius:"50%",
-          background:i<at?C.done:i===at?C.ink4:C.s4,transition:`all 200ms ${EO}`}}/>
-      ))}
-    </div>
-  );
-  const exSub=(e)=>{if(!e)return "";const r=String(e.reps??"");const q=/^\d+$/.test(r)?`${r} reps`:r;return [e.kg>0?e.kg+" kg":"",q].filter(Boolean).join(" · ");};
-  const Now=({ex,sub})=>(
-    <div style={{textAlign:"center"}}>
-      <div style={{fontSize:34,fontWeight:600,color:C.ink,letterSpacing:"-.02em",lineHeight:1.15}}>{ex?ex.n:"—"}</div>
-      <div style={{fontSize:15,color:C.ink3,marginTop:6,fontVariantNumeric:"tabular-nums"}}>{sub}</div>
-    </div>
-  );
-  const NextUp=({label,ex})=> ex?(
-    <div style={{background:C.s1,borderRadius:22,padding:"12px 15px",display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
-      <span style={{fontSize:12.5,color:C.ink4,flexShrink:0}}>{label}</span>
-      <span style={{fontSize:15,fontWeight:600,color:C.ink,textAlign:"right"}}>{ex.n}</span>
-    </div>
-  ):null;
-  const Btn=({label,act,bg,fg,flex})=>(
-    <Tap onTap={act} style={{flex:flex||1,padding:"16px",borderRadius:12,background:bg||C.accent,display:"flex",alignItems:"center",justifyContent:"center"}}>
-      <span style={{fontSize:15,fontWeight:600,color:fg||(bg===C.done?C.onDark:C.onAccent)}}>{label}</span>
-    </Tap>
-  );
   const skipRest=()=>{clearInterval(restRef.current);restEndRef.current=null;persistTimer({phase:"rest",running:false,completed:true});setResting(0);};
   const WRAP={padding:"4px 20px 8px",width:"100%",display:"flex",flexDirection:"column",gap:20};
   const BAR={display:"flex",gap:10,padding:"12px 20px calc(12px + env(safe-area-inset-bottom))",flexShrink:0};
@@ -1760,25 +1889,23 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
     </div>);
   } else if(kind==="amrap"){
     const curEx=cexos[si],nextEx=cexos.length?cexos[(si+1)%cexos.length]:null;
-    const amrapCadence=60;
-    const untilNext=done?0:amrapCadence-(safeElapsed%amrapCadence);
     BODY=(<div style={WRAP}>
       <Ring pct={forTime!=null||total<=0?1:elapsed/total} value={forTime!=null?fmtMSS(forTime):done?"FINI":fmtMSS(remaining)} label={forTime!=null?"ton temps":done?"terminé":"restant"}/>
       <div style={{textAlign:"center",fontSize:14,color:C.ink3}}>
         {target?(forTime!=null?<>Tous les tours bouclés</>:<>Tour <span style={{fontWeight:600,color:C.ink}}>{Math.min(target,rounds+1)}</span> sur {target}</>)
           :<><span style={{fontWeight:600,color:C.ink}}>{rounds}</span> tour{rounds>1?"s":""} complet{rounds>1?"s":""}</>}
-        {running&&!done?(manualRounds?" · valide chaque mouvement à ton rythme":` · changement automatique dans ${untilNext}s`):""}
+        {running&&!done?" · aucun repos imposé, valide à ton rythme":""}
       </div>
-      {running&&!done&&<><Now ex={curEx} sub={exSub(curEx)}/><Dots n={cexos.length} at={si}/><NextUp label={manualRounds?"Puis":"Ensuite"} ex={nextEx}/></>}
-      {!running&&!done&&<NextUp label="Commence par" ex={cexos[si]}/>}
+      {!done&&<><Now ex={curEx} sub={exSub(curEx)}/><Dots n={cexos.length} at={si}/><NextUp label={si===cexos.length-1?`Puis · tour ${rounds+2}`:"Puis"} ex={nextEx}/></>}
     </div>);
     FOOT=(<div style={BAR}>
-      {running&&!done&&<Btn label="Pause" act={pause} bg={C.s2} fg={C.ink3} flex={0} />}
       {done
-        ? <Btn label={lastBlock?"Terminer":"Bloc suivant"} act={finishBlock} bg={C.done}/>
-        : manualRounds&&running
-          ? <Btn label={si<cexos.length-1?"Suivant":(target&&rounds+1>=target?"J'ai fini":"Valider le tour")} act={advanceManualRound}/>
-          : <Btn label={running?"Cadence automatique":(elapsed>0?"Reprendre":"Démarrer le bloc")} act={running?undefined:startTimer} bg={running?C.s2:undefined} fg={running?C.ink3:undefined}/>}
+        ? <Btn label={lastBlock?"Terminer":"Bloc suivant"} act={()=>finishBlock()} bg={C.done}/>
+        : running
+          ? <><Btn label="Pause" act={pause} bg={C.s2} fg={C.ink3} flex={0}/>
+              <Btn label={si<cexos.length-1?"Fait · suivant":(target&&rounds+1>=target?"J'ai fini":"Valider le tour")} act={advanceManualRound}/>
+              <Btn label="Fin" act={()=>finishBlock()} bg={C.s2} fg={C.ink3} flex={0}/></>
+          : <><Btn label="Reprendre" act={()=>startTimer()}/><Btn label="Fin" act={()=>finishBlock()} bg={C.s2} fg={C.ink3} flex={0}/></>}
     </div>);
   } else {
     const nextEx=cexos.length?cexos[curMin%cexos.length]:null;
@@ -1788,22 +1915,76 @@ function CircuitPlayer({mode,exos,onClose,defMin,blocks,onAllDone,startBlock,log
     </div>);
     FOOT=(<div style={BAR}>
       {done
-        ? <Btn label={lastBlock?"Terminer":"Bloc suivant"} act={finishBlock} bg={C.done}/>
+        ? <Btn label={lastBlock?"Terminer":"Bloc suivant"} act={()=>finishBlock()} bg={C.done}/>
         : running
-          ? <Btn label="Pause" act={pause} bg={C.s2} fg={C.ink2}/>
-          : <Btn label={elapsed>0?"Reprendre":"Démarrer le bloc"} act={startTimer}/>}
+          ? <><Btn label="Pause" act={pause} bg={C.s2} fg={C.ink2}/><Btn label="Fin" act={()=>finishBlock()} bg={C.s2} fg={C.ink3} flex={0}/></>
+          : <><Btn label="Reprendre" act={()=>startTimer()}/><Btn label="Fin" act={()=>finishBlock()} bg={C.s2} fg={C.ink3} flex={0}/></>}
     </div>);
+  }
+  // ─── Ecran "Pret" commun a tous les blocs ──────────────────────────────────
+  // Meme entree pour l'echauffement, l'apprentissage, les AMRAP, les EMOM, les circuits
+  // et le gainage : le mode, sa regle en une phrase, les mouvements, puis Demarrer.
+  // Avant, chaque type demarrait a sa facon (le gainage lancait son compteur a l'ouverture).
+  const showReady=!armed&&!running&&resting===0&&safeElapsed===0&&forTime==null&&!debrief;
+  const modeName=cur.warmup?"EMOM · échauffement":kind==="amrap"?(target?"Pour le temps":"AMRAP"):kind==="emom"?"EMOM":kind==="circuit"?"Circuit":"Superset";
+  const restOf=cur.restSec||90;
+  const rule=kind==="amrap"
+    ? (target?`${target} tours le plus vite possible, ${durMin} min maximum. Valide chaque mouvement quand il est fait.`
+      :`Un seul chrono de ${durMin} min. Enchaîne les mouvements et valide chacun quand il est fait : pas de repos imposé, pas de découpage par minute. Ton score : tours + mouvements.`)
+    : kind==="emom"
+      ? `${durMin} min. Chaque minute, un mouvement : fais tes reps dès le bip, le reste de la minute est ton repos. Le mouvement change tout seul.`
+      : `${supTours} tour${supTours>1?"s":""}. Enchaîne les mouvements${cexos.length>1?" sans pause":""}, puis ${restOf} s de repos entre deux tours. Les tenues ont leur propre compte à rebours.`;
+  if(prep>0){
+    BODY=(<div style={{...WRAP,alignItems:"center",paddingTop:40}}>
+      <div style={{fontSize:12.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".12em"}}>Prépare-toi</div>
+      <div style={{fontSize:120,fontWeight:600,color:C.ink,lineHeight:1,fontVariantNumeric:"tabular-nums"}} aria-live="assertive">{prep}</div>
+      <Now ex={kind==="emom"?cexos[0]:cexos[si]} sub={exSub(kind==="emom"?cexos[0]:cexos[si])}/>
+    </div>);
+    FOOT=(<div style={BAR}><Btn label="Annuler" act={cancelPrep} bg={C.s2} fg={C.ink3}/></div>);
+  } else if(showReady){
+    BODY=(<div style={WRAP}>
+      <div style={{textAlign:"center"}}>
+        <span style={{display:"inline-block",fontSize:11.5,fontWeight:600,padding:"5px 12px",borderRadius:999,background:C.accent,color:C.onAccent,letterSpacing:".04em"}}>{modeName}{(kind==="amrap"||kind==="emom")?` · ${durMin} min`:""}</span>
+      </div>
+      <div style={{background:C.s1,borderRadius:22,padding:"14px 16px",fontSize:14,lineHeight:1.55,color:C.ink2}}>{rule}</div>
+      <div style={{background:C.card,border:`1px solid ${C.s2}`,borderRadius:22,padding:"6px 16px",boxShadow:`0 3px 16px ${C.ink5}`}}>
+        {cexos.map((ex,i)=>(
+          <div key={ex.id||i} style={{display:"flex",justifyContent:"space-between",gap:10,padding:"10px 0",borderTop:i?`1px solid ${C.s2}`:"none"}}>
+            <span style={{fontSize:14.5,color:C.ink}}>{kind==="emom"?`Min ${i+1} · `:""}{ex.n}</span>
+            <span style={{fontSize:12.5,fontWeight:600,color:C.ink3,whiteSpace:"nowrap"}}>{exSub(ex)}</span>
+          </div>))}
+      </div>
+    </div>);
+    FOOT=(<div style={BAR}>{onSettings&&(kind==="amrap"||kind==="emom")&&!cur.warmup&&<Btn label="Réglages" act={()=>onSettings(bi)} bg={C.s2} fg={C.ink3} flex={0}/>}<Btn label="Démarrer" act={arm}/></div>);
   }
   return (
     <div style={{position:"fixed",top:0,left:0,right:0,height:"100dvh",maxHeight:"100dvh",background:C.bg,zIndex:Z.fullscreen,overflowY:"auto",overscrollBehavior:"none",WebkitOverflowScrolling:"touch",fontFamily:F,paddingTop:"env(safe-area-inset-top)",boxSizing:"border-box",animation:`sheetIn ${DUR.modal} ${ED} both`}}>
       <div style={{maxWidth:600,margin:"0 auto"}}>
         {HEAD}
-        <div key={`${bi}:${resting>0?"rest":done?"done":running?"run":"idle"}:${si}`} style={{animation:`stateIn 240ms ${EO} both`}}>{BODY}</div>
+        <div key={`${bi}:${prep>0?"prep":showReady?"ready":resting>0?"rest":done?"done":running?"run":"idle"}:${si}`} style={{animation:`stateIn 240ms ${EO} both`}}>{BODY}</div>
         {debrief&&(
           <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.45)",zIndex:Z.fullscreen+50,display:"flex",alignItems:"flex-end",justifyContent:"center",animation:`fadeIn 200ms ${EO} both`}}>
             <div style={{width:"100%",maxWidth:600,maxHeight:"92vh",overflowY:"auto",background:C.bg,borderTopLeftRadius:22,borderTopRightRadius:22,padding:"22px 20px calc(22px + env(safe-area-inset-bottom))",animation:`sheetIn ${DUR.modal} ${ED} both`}}>
               <div style={{fontSize:21,fontWeight:600,color:C.ink}}>{cur.label||"Bloc"} terminé</div>
               {forTime!=null&&<div style={{fontSize:34,fontWeight:500,color:C.ink,marginTop:6,fontVariantNumeric:"tabular-nums"}}>{fmtMSS(forTime)}</div>}
+              {result&&(()=>{
+                const edit=(patch)=>saveResult({...result,...patch});
+                const row=(label,val,min,max,key)=>(
+                  <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0",borderTop:`1px solid ${C.s2}`}}>
+                    <span style={{fontSize:14,color:C.ink2}}>{label}</span>
+                    <div style={{display:"flex",alignItems:"center",gap:10}}>
+                      <Tap label={`Moins : ${label}`} onTap={()=>edit({[key]:Math.max(min,val-1)})} style={{width:36,height:36,borderRadius:12,background:C.s2,display:"flex",alignItems:"center",justifyContent:"center"}}><span style={{fontSize:18,fontWeight:600,color:C.ink2}}>−</span></Tap>
+                      <span style={{minWidth:30,textAlign:"center",fontSize:18,fontWeight:600,color:C.ink,fontVariantNumeric:"tabular-nums"}}>{val}</span>
+                      <Tap label={`Plus : ${label}`} onTap={()=>edit({[key]:Math.min(max,val+1)})} style={{width:36,height:36,borderRadius:12,background:C.s2,display:"flex",alignItems:"center",justifyContent:"center"}}><span style={{fontSize:18,fontWeight:600,color:C.ink2}}>+</span></Tap>
+                    </div>
+                  </div>);
+                return(<div style={{margin:"12px 0 4px"}}>
+                  <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".1em",marginBottom:2}}>Ton résultat · corrige si besoin</div>
+                  {result.mode==="amrap"&&<>{row("Tours complets",result.rounds||0,0,99,"rounds")}{row("Mouvements en plus",result.extraMoves||0,0,Math.max(0,(result.exercises||1)-1),"extraMoves")}</>}
+                  {result.mode==="emom"&&row("Minutes tenues",result.minutesHeld||0,0,result.minutesTotal||durMin,"minutesHeld")}
+                  {(result.mode==="circuit"||result.mode==="superset")&&row("Tours faits",result.setsDone||0,0,result.setsTarget||supTours,"setsDone")}
+                </div>);
+              })()}
               <div style={{fontSize:12.5,color:C.ink4,marginTop:4,marginBottom:6}}>Ta réponse ajuste les charges des prochaines séances.</div>
               <div style={{fontSize:11.5,color:C.ink4,marginBottom:16}}>{cexos.map(e=>e.n).join(" · ")}</div>
               {[[6,"Trop léger","La charge était sous-évaluée"],
@@ -2394,6 +2575,29 @@ function SessionReport({session,sessions,trainingDaysPerWeek,photoUrl,onClose,on
             <span style={{fontSize:11.5,fontWeight:600,color:C.ink4,letterSpacing:".1em"}}>SCORE</span>
           </div>}
         </div>
+        {feedback&&feedback.scoreDetail&&(()=>{
+          // Detail de la note : chaque composante avec son poids, puis chaque bloc. Un bloc non
+          // fait est affiche a 0 % : il ne disparait plus du bilan.
+          const d=feedback.scoreDetail;
+          const rows=[["Exécution des blocs",d.E,55,"Part du prescrit réalisée, bloc par bloc, pondérée par la durée"],
+            ["Intensité tenue",d.I,20,"Charges tenues sur le travail fait"],
+            ["Blocs tenus",d.G,15,"Part du temps prévu réalisée à 80 % ou plus"],
+            ["Ressenti",d.F,10,"Ressenti × exécution : il ne peut pas porter la note"]];
+          return(<div style={{margin:"20px 24px 4px",padding:"16px",borderRadius:22,background:C.s1}}>
+            <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".1em",marginBottom:6}}>Comment la note est calculée</div>
+            {rows.map(([l,v,w,h])=>(
+              <div key={l} style={{display:"flex",justifyContent:"space-between",gap:10,padding:"8px 0",borderTop:`1px solid ${C.s2}`}}>
+                <div style={{minWidth:0}}><div style={{fontSize:14,color:C.ink}}>{l}</div><div style={{fontSize:11.5,color:C.ink4}}>{h}</div></div>
+                <div style={{fontSize:13.5,fontWeight:600,color:C.ink,whiteSpace:"nowrap"}}>{Math.round((v||0)*100)} % × {w} = {Math.round((v||0)*w)}</div>
+              </div>))}
+            <div style={{fontSize:11.5,fontWeight:600,color:C.ink4,textTransform:"uppercase",letterSpacing:".1em",margin:"14px 0 4px"}}>Par bloc</div>
+            {(d.blocks||[]).map(b=>(
+              <div key={b.id} style={{display:"flex",justifyContent:"space-between",gap:10,padding:"7px 0",borderTop:`1px solid ${C.s2}`}}>
+                <span style={{fontSize:13.5,color:b.c>0?C.ink2:C.ink4}}>{b.label} <span style={{color:C.ink4}}>· {b.w} min</span></span>
+                <span style={{fontSize:13,fontWeight:600,color:b.c>0?C.done:C.ink4,whiteSpace:"nowrap"}}>{b.c>0?`${Math.round(b.c*100)} %`:b.done?"arrêté · 0 %":"non fait · 0 %"}</span>
+              </div>))}
+          </div>);
+        })()}
         {newPBs.length>0&&(
           <div style={{margin:"0 24px 20px",padding:"16px",borderRadius:22,background:C.accentSoft,border:`1px solid ${C.accent}`,animation:`fadeUp 500ms ${EO} both`}}>
             <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}>
@@ -4327,6 +4531,7 @@ export default function SomaApp() {
   const[showSched,setShowSched]=useState(false);
   const[autoRotate,setAutoRotate]=useState(true);
   const[showFeedback,setShowFeedback]=useState(false);
+  const[blockCfg,setBlockCfg]=useState(null);
   const[savingSession,setSavingSession]=useState(false);
   const[showAI,setShowAI]=useState(false);
   const[showPhotos,setShowPhotos]=useState(false);
@@ -4779,7 +4984,8 @@ export default function SomaApp() {
         // polluer les records avec un chiffre qui n'a pas ete souleve.
         const w=Number(e.weight)||0;
         const wEff=w>0?w:bodyLoadKg(ex,bodyWeight);
-        const r=Number(e.reps)||defReps;
+        // "45s", "30m" : une duree ou une distance ne fait pas de tonnage (avant, 45 s = 45 reps).
+        const r=parseVolume(ex.reps).unit==="reps"?(Number(e.reps)||defReps):0;
         completedSets++;
         if(w>topWeight) topWeight=w;
         totalKg+=wEff*r;
@@ -4811,7 +5017,26 @@ export default function SomaApp() {
       const bwl=bodyLoadKg(e,bodyWeight);
       return a+setPlanFor(e).reduce((b,st)=>b+((Number(st.w)||0)||bwl)*(repsNum(st.reps)||0),0);
     },0));
-    const score=computeScore(totalKg,totalSets,fb,{sets:targetSets,kg:targetKg});
+    // Note : chaque bloc de la seance (echauffement, apprentissage, blocs, gainage) compte
+    // selon sa duree prevue ; un bloc non fait vaut 0. Voir src/session-score.js.
+    const resultOf=(k)=>{const rr=log[`${sDate}__result_${k}`];return rr&&rr.completed?rr:null;};
+    const bestRoundsOf=(label)=>Math.max(0,...(sessions||[]).flatMap(s=>((s.feedback&&s.feedback.workout&&s.feedback.workout.blocks)||[])
+      .filter(b=>b&&b.label===label&&b.result&&b.result.mode==="amrap").map(b=>Number(b.result.rounds)||0)));
+    const scoreBlocks=[];
+    if(warmExos.length) scoreBlocks.push({id:"warm",key:"warm",label:"Échauffement",kind:"emom",execution:"guided",durationMin:Math.round(WARMUP_SEC/60),exercises:warmExos,result:resultOf("warm")});
+    (skillPairs||[]).forEach(({as,sk,ex})=>{const k=`skill_${as.skillId}`;scoreBlocks.push({id:k,key:k,label:`Apprentissage · ${sk.name}`,kind:"circuit",restSec:Number(ex.rest)||90,exercises:[{...ex,sets:Number(ex.sets)||4}],result:resultOf(k)});});
+    if(day.metcon) (day.blocks||[]).forEach((b,i)=>{const k=`b${i}`;scoreBlocks.push({...b,id:k,key:k,bestRounds:b.kind==="amrap"?bestRoundsOf(b.label):0,result:resultOf(k)});});
+    else exercisesData.forEach(ed=>{
+      const src=exos.find(x=>x.id===ed.id)||{};
+      const planned=(src.groupTours>0)?src.groupTours:setPlanFor(src).length||(typeof src.sets==="number"?src.sets:0);
+      const plannedKg=Number(src.kg)||0;
+      scoreBlocks.push({id:ed.id,key:ed.id,label:ed.n,kind:"series",exercises:[{reps:src.reps,sets:planned,rest:src.rest}],
+        result:ed.completedSets>0?{mode:"series",setsDone:ed.completedSets,setsTarget:planned,loadRatio:plannedKg>0&&ed.weight>0?Math.min(1,ed.weight/plannedKg):null}:null});
+    });
+    if(absAsExos.length) scoreBlocks.push({id:"core",key:"core",label:"Gainage · abdominaux",kind:"circuit",restSec:45,exercises:absAsExos,result:resultOf("core")});
+    const sc=sessionScore(scoreBlocks,fb);
+    const score=sc.score;
+    fb.scoreDetail={E:sc.E,I:sc.I,G:sc.G,F:sc.F,blocks:sc.blocks.map((b,i)=>({id:b.id,label:scoreBlocks[i].label,kind:b.kind,w:b.w,c:Math.round(b.c*100)/100,done:!!scoreBlocks[i].result}))};
     // Date = jour du programme (ex: LUN = date du lundi de cette semaine)
     const entry={
       day:day.day,
@@ -4837,7 +5062,7 @@ export default function SomaApp() {
     // faisait disparaître son écriture, alors que le streak avait déjà été compté.
     setSavingSession(true);
     try{
-      const record=sessionRecord(entry,{week:"S"+wk,blocks:day.blocks||[]});
+      const record=sessionRecord(entry,{week:"S"+wk,blocks:scoreBlocks});
       const {error}=await supabase.from("sessions").upsert(record,{onConflict:"user_id,date"}).select("id").single();
       if(error) throw error;
     }catch(e){
@@ -5136,7 +5361,7 @@ export default function SomaApp() {
   const sessionMode=effMode;
   // Une journee close n'est pas re-derivee : applyMode regenererait un metcon (blocs, tours,
   // exercices tires au sort) par-dessus une seance deja faite.
-  const day=isDayDone?day0:applyMode(day0,effMode,profile,sessionWeek,dayIdx,perf);
+  const day=isDayDone?day0:applyBlockSettings(applyMode(day0,effMode,profile,sessionWeek,dayIdx,perf),log,tabDate);
   const sDate=tabDate;
   // Échange de séance : seulement sur une séance du programme encore à faire.
   const swapPosition=sessionIndex+queueOffset(dayIdx);
@@ -5241,6 +5466,53 @@ export default function SomaApp() {
   const focusList=exos.concat(auxExos);
   const WARM_OFF=exos.length, ABS_OFF=WARM_OFF+warmExos.length, SKILL_OFF=ABS_OFF+absAsExos.length;
   // Un bloc auxiliaire est termine quand chacune de ses lignes a ses series enregistrees.
+  // ─── Cartes de bloc : un seul rendu pour tous les blocs de la seance ─────────
+  // Echauffement, blocs AMRAP/EMOM et gainage partagent la meme carte et les memes etats :
+  // a faire, puis termine (barre, coche, resultat). Le resultat vient du lecteur
+  // (journal `${sDate}__result_<bloc>`), il n'est plus devine a partir des series.
+  const blockResult=(key)=>{const r=log&&log[`${sDate}__result_${key}`];return r&&r.completed?r:null;};
+  const resultText=(r)=>!r?"":r.mode==="amrap"
+    ?(r.forTimeSec?`${fmtMSS(r.forTimeSec)} · ${r.rounds||0} tours`:`${r.rounds||0} tour${(r.rounds||0)>1?"s":""} + ${r.extraMoves||0} mvt`)
+    :r.mode==="emom"?`${r.minutesHeld||0}/${r.minutesTotal||0} min tenues`:`${r.setsDone||0}/${r.setsTarget||0} tours`;
+  const MODE_NAME={amrap:"AMRAP",emom:"EMOM",circuit:"Circuit",superset:"Superset"};
+  // D'ou vient la charge proposee : derniere charge tenue, 1RM estime, ou premiere estimation.
+  const loadReason=(ex)=>{const p=perf&&perf[ex.id];const rm=Number(((profile&&profile.rms)||{})[ex.id])||0;
+    if(p&&p.kg>0) return `Pourquoi ${ex.kg} kg : dernière charge tenue ${p.kg} kg${p.reps?` × ${p.reps}`:""} le ${p.date}${p.rpe?`, RPE ${p.rpe}`:""}.`;
+    if(rm>0) return `Pourquoi ${ex.kg} kg : calculée depuis ton 1RM estimé (${Math.round(rm)} kg).`;
+    return `Pourquoi ${ex.kg} kg : première fois, estimation à partir de ta force sur ce type de mouvement.`;};
+  // Progression de seance : tous les blocs comptent, echauffement et gainage compris.
+  const progressOf=()=>{
+    const keys=[...(warmExos.length?["warm"]:[]),...(skillPairs||[]).map(p=>`skill_${p.as.skillId}`),
+      ...(day&&day.metcon?(day.blocks||[]).map((_b,i)=>`b${i}`):[]),...(absAsExos.length?["core"]:[])];
+    return {total:keys.length,done:keys.filter(k=>blockResult(k)).length};
+  };
+  const beginSession=(after)=>{setSessionActive(true);if(!clock.running&&clock.sec===0)clock.start();after&&after();};
+  const startSession=(after)=>{
+    if(locked) return;
+    if(sessionActive){after&&after();return;}
+    beginSession(after);
+  };
+  const blockCard=({id,label,mode,meta,lines,done,result,onOpen})=>(
+    <Tap key={id} label={`Ouvrir ${label}`} onTap={()=>startSession(onOpen)}
+      style={{display:"block",background:C.card,border:`1px solid ${done?C.done:C.s2}`,borderRadius:22,
+        padding:"14px 16px",marginBottom:10,boxShadow:`0 3px 16px ${C.ink5}`,transition:`border-color 260ms ${EO}`}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10}}>
+        <span style={{fontSize:14,fontWeight:600,color:done?C.ink4:C.ink,textDecoration:done?"line-through":"none",minWidth:0}}>{done?"✓ ":""}{label}</span>
+        <span style={{fontSize:10.5,fontWeight:600,padding:"4px 11px",borderRadius:999,whiteSpace:"nowrap",flexShrink:0,
+          background:done?C.doneSoft:C.accentSoft,color:done?C.done:C.ink3}}>{done?"terminé":mode}</span>
+      </div>
+      {meta&&<div style={{fontSize:11.5,fontWeight:500,color:C.ink4,marginTop:3}}>{meta}</div>}
+      <div style={{marginTop:6}}>
+        {lines.map(([l,rr],k)=>(
+          <div key={k} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,padding:"6px 0",borderTop:k?`1px solid ${C.s2}`:"none"}}>
+            <span style={{fontSize:14,color:done?C.ink4:C.ink2}}>{l}</span>
+            <span style={{fontSize:12.5,fontWeight:600,color:C.ink3,whiteSpace:"nowrap"}}>{rr}</span>
+          </div>))}
+      </div>
+      {result&&<div style={{marginTop:10,padding:"8px 11px",borderRadius:12,background:C.doneSoft,display:"flex",justifyContent:"space-between",gap:10}}>
+        <span style={{fontSize:12.5,fontWeight:600,color:C.done}}>Résultat</span>
+        <span style={{fontSize:12.5,fontWeight:600,color:C.done}}>{resultText(result)}</span></div>}
+    </Tap>);
   const auxDone=(list)=>list.length>0&&list.every(ex=>{
     const tgt=setPlanFor(ex).length;
     const c=Object.keys(log||{}).reduce((a,k)=>(k.indexOf(`${sDate}_${ex.id}_s`)===0&&log[k]&&log[k].done)?a+1:a,0);
@@ -5445,7 +5717,7 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                           <span style={{fontSize:11.5,fontWeight:600,color:C.done}}>Voir le rapport →</span>
                         </Tap>
                       ):isPastMissed?null:(
-                        <Tap label="Démarrer la séance" onTap={()=>{setSessionActive(true);if(!clock.running&&clock.sec===0)clock.start();}}
+                        <Tap label="Démarrer la séance" onTap={()=>startSession()}
                           style={{flex:1,padding:"16px",borderRadius:22,background:C.fill,display:"flex",alignItems:"center",justifyContent:"center",gap:10}}>
                           <Icon name="play" size={16} stroke={C.bg} fill={C.bg}/>
                           <span style={{fontSize:15,fontWeight:600,color:C.bg}}>Démarrer la séance</span>
@@ -5455,7 +5727,7 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                         <span style={{fontSize:14,fontWeight:600,color:C.ink3}}>Réglages</span>
                       </Tap>
                     </div>
-                  ):(
+                  ):(<>
                     <div style={{display:"flex",gap:10,marginBottom:24}}>
                       <Tap onTap={()=>{if(clock.running){clock.stop();}else if(clock.sec>0){clock.resume();}else{clock.start();}}} style={{flex:1,padding:"16px",borderRadius:12,background:clock.running?C.alertSoft:C.s2,border:`1px solid ${clock.running?C.alert:C.div}`,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
                         <span style={{fontSize:12.5}}>{clock.running?"⏸":"▶"}</span>
@@ -5468,35 +5740,20 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                         <span style={{fontSize:12.5,fontWeight:600,color:C.ink3}}>Réglages</span>
                       </Tap>
                     </div>
-                  )}
+                  </>)}
                   {/* L'echauffement etait une liste de texte : meme carte, mais on ne
                       pouvait rien y faire. Il devient un bloc d'exercices comme les autres,
                       lignes ouvrables et cochables comprises. */}
                   {warmExos.length>0&&(()=>{
-                    const wDone=auxDone(warmExos);
-                    return(
-                    <Tap label="Échauffement" onTap={()=>{if(locked)return;
-                      // Cinq mouvements d'une minute : c'est un EMOM de cinq minutes,
-                      // pas cinq exercices a ouvrir l'un apres l'autre.
-                      setSupBlock({label:"Échauffement",kind:"emom",exercises:warmExos,
-                        defMin:Math.round(WARMUP_SEC/60),durationMin:Math.round(WARMUP_SEC/60),
-                        restSec:0,tours:1,no:1,total:1});}}
-                      style={{display:"block",background:C.card,border:`1px solid ${wDone?C.done:C.s2}`,
-                        borderRadius:24,padding:"14px 16px",marginBottom:11,
-                        boxShadow:`0 3px 16px ${C.ink5}`,transition:`border-color 260ms ${EO}`}}>
-                      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10}}>
-                        <span style={{fontSize:11.5,fontWeight:500,color:C.ink4}}>Bloc échauffement</span>
-                        <span style={{fontSize:10.5,fontWeight:600,padding:"4px 11px",borderRadius:999,whiteSpace:"nowrap",
-                          background:wDone?C.doneSoft:C.s2,color:wDone?C.done:C.ink3}}>
-                          {wDone?"terminé":`${Math.round(WARMUP_SEC/60)} min`}</span>
-                      </div>
-                      {/* Une seule ligne : cinq lignes ouvrables pour cinq minutes de
-                          preparation mangeaient un tiers de l'ecran. */}
-                      <div style={{fontSize:14,fontWeight:500,color:wDone?C.ink4:C.ink,marginTop:6,
-                        lineHeight:1.5,textDecoration:wDone?"line-through":"none"}}>
-                        {warmExos.map(e=>e.n).join(" · ")}
-                      </div>
-                    </Tap>);
+                    // L'echauffement est un EMOM : un mouvement par minute, joue par le meme lecteur.
+                    const res=blockResult("warm");
+                    const wMin=Math.round(WARMUP_SEC/60);
+                    return blockCard({id:"warm",label:"Échauffement",mode:`EMOM · ${wMin} min`,
+                      meta:`${wMin} min · un mouvement par minute`,
+                      lines:warmExos.map((x,k)=>[`Min ${k+1} · ${x.n}`,x.reps]),
+                      done:!!res||auxDone(warmExos),result:res,
+                      onOpen:()=>setSupBlock({key:"warm",warmup:true,label:"Échauffement",kind:"emom",exercises:warmExos,
+                        defMin:wMin,durationMin:wMin,restSec:0,tours:1,no:1,total:1})});
                   })()}
                   {/* L'apprentissage etait un encart a part : titre, objectif en texte et
                       deux boutons de verdict. Il devient un bloc de seance — la ligne s'ouvre
@@ -5528,12 +5785,13 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                           {doneToday?"validé":`étape ${as.stepIndex+1}/${sk.steps.length}`}</span>
                       </div>
                       <Tap label={`Lancer le bloc apprentissage ${sk.name}`} onTap={()=>{if(locked)return;
-                        setSupBlock({label:`Apprentissage · ${sk.name}`,kind:"circuit",exercises:[ex],
-                          restSec:Number(ex.rest)||90,tours:Number(ex.sets)||4,no:1,total:1});}}
+                        startSession(()=>setSupBlock({key:`skill_${as.skillId}`,label:`Apprentissage · ${sk.name}`,kind:"circuit",exercises:[ex],
+                          restSec:Number(ex.rest)||90,tours:Number(ex.sets)||4,no:1,total:1}));}}
                         style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,padding:"10px 0"}}>
                         <span style={{fontSize:14,fontWeight:500,color:C.ink}}>{ex.n}</span>
                         <span style={{fontSize:12.5,color:C.ink3,flexShrink:0}}>{ex.sets} × {ex.reps} · repos {Number(ex.rest)||90} s</span>
                       </Tap>
+                      {blockResult(`skill_${as.skillId}`)&&<div style={{marginTop:6,padding:"8px 11px",borderRadius:12,background:C.doneSoft,display:"flex",justifyContent:"space-between"}}><span style={{fontSize:12.5,fontWeight:600,color:C.done}}>Résultat</span><span style={{fontSize:12.5,fontWeight:600,color:C.done}}>{resultText(blockResult(`skill_${as.skillId}`))}</span></div>}
                       {!locked&&(doneToday?(
                         <div style={{marginTop:9,fontSize:11.5,fontWeight:600,color:C.done}}>Validé aujourd'hui</div>
                       ):(
@@ -5562,11 +5820,15 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                     </div>
                   )}
                   {day.salle&&<div style={{marginBottom:16}}>
-                    <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:sessionMode==="classique"?0:10}}><span style={{fontSize:11.5,fontWeight:600,color:C.ink3,textTransform:"uppercase",letterSpacing:".1em"}}>Séance du jour</span><span style={{fontSize:11.5,fontWeight:600,color:C.onAccent,background:C.accent,padding:"2px 9px",borderRadius:12,textTransform:"uppercase",letterSpacing:".06em"}}>{modeLabel}</span></div>
-                    {sessionMode!=="classique"&&!locked&&<Tap onTap={()=>setShowCircuit(true)} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8,padding:"16px",borderRadius:12,background:C.accentSoft,border:`1px solid ${C.accent}`}}><span style={{fontSize:15}}>⏱</span><span style={{fontSize:15,fontWeight:600,color:C.accent}}>Démarrer le circuit {sessionMode==="amrap"?"AMRAP":"EMOM"}</span></Tap>}
+                    <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:sessionMode==="classique"?0:10}}><span style={{fontSize:11.5,fontWeight:600,color:C.ink3,textTransform:"uppercase",letterSpacing:".1em"}}>Séance du jour</span>{day.metcon?<span style={{fontSize:11.5,fontWeight:600,color:C.ink3,background:C.s2,padding:"2px 9px",borderRadius:12}}>{progressOf().done}/{progressOf().total} blocs</span>:<span style={{fontSize:11.5,fontWeight:600,color:C.onAccent,background:C.accent,padding:"2px 9px",borderRadius:12,textTransform:"uppercase",letterSpacing:".06em"}}>{modeLabel}</span>}</div>
+                    {sessionMode!=="classique"&&!day.metcon&&!locked&&<Tap onTap={()=>startSession(()=>setShowCircuit(true))} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8,padding:"16px",borderRadius:12,background:C.accentSoft,border:`1px solid ${C.accent}`}}><span style={{fontSize:15}}>⏱</span><span style={{fontSize:15,fontWeight:600,color:C.accent}}>Démarrer le circuit {sessionMode==="amrap"?"AMRAP":"EMOM"}</span></Tap>}
                   </div>}
                   <div>
-                    {day.metcon&&!locked&&<div style={{marginBottom:16}}><div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}><span style={{fontSize:12.5,fontWeight:600,color:C.ink}}>{day.label} · {day.blocks.length} bloc{day.blocks.length>1?"s":""}</span><span style={{fontSize:12.5,fontWeight:600,color:C.onAccent,background:C.accent,padding:"2px 10px",borderRadius:12}}>~{day.blocks.reduce((sum,block)=>sum+(Number(block.durationMin)||0),0)} min</span></div><div style={{fontSize:11.5,color:C.ink4,marginBottom:10}}>Touchez un bloc pour le démarrer</div>{day.blocks.map((bl,bi)=>(<Tap key={bi} onTap={()=>{if(locked)return;setCircuitStart(bi);setShowCircuit(true);}} style={{marginBottom:10,background:C.s1,borderRadius:22,padding:"12px 14px"}}><div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}><span style={{fontSize:14,fontWeight:600,color:C.ink}}>{bl.label}</span><span style={{fontSize:11.5,fontWeight:600,color:C.ink3}}>{day.customWorkout?workoutSummary(day.customWorkout):bl.kind==="emom"?bl.durationMin+" min · "+bl.rounds+" tours":bl.durationMin+" min"}</span></div>{bl.exercises.map((ex,ei)=>(<div key={ei} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"5px 0",borderTop:ei?`1px solid ${C.s2}`:"none"}}><span style={{fontSize:14,color:C.ink2}}>{bl.kind==="emom"?("Min "+(ei+1)+" · "):""}{ex.n}</span><span style={{fontSize:12.5,fontWeight:600,color:C.ink3}}>{ex.kg>0?ex.kg+"kg · ":""}{ex.reps}{ex.reps?(bl.kind==="emom"?"/min":bl.targetRounds===1?"":"/tour"):""}</span></div>))}</Tap>))}</div>}
+                    {day.metcon&&!locked&&<div style={{marginBottom:16}}><div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}><span style={{fontSize:12.5,fontWeight:600,color:C.ink}}>{day.label} · {day.blocks.length} bloc{day.blocks.length>1?"s":""}</span><span style={{fontSize:12.5,fontWeight:600,color:C.onAccent,background:C.accent,padding:"2px 10px",borderRadius:12}}>~{day.blocks.reduce((sum,block)=>sum+(Number(block.durationMin)||0),0)} min</span></div><div style={{fontSize:11.5,color:C.ink4,marginBottom:10}}>Touche un bloc pour l'ouvrir : chaque bloc a son mode et son bouton Démarrer</div>{day.blocks.map((bl,bi)=>{const res=blockResult(`b${bi}`);return blockCard({id:`b${bi}`,label:bl.label,
+  mode:`${MODE_NAME[bl.kind]||"Bloc"} · ${bl.durationMin} min`,
+  meta:day.customWorkout?workoutSummary(day.customWorkout):bl.kind==="emom"?`${bl.durationMin} min · ${bl.rounds} tours de ${bl.exercises.length} min`:bl.kind==="amrap"?(bl.targetRounds?`${bl.targetRounds} tours pour le temps`:`${bl.durationMin} min · max de tours, sans repos imposé`):`${bl.durationMin} min`,
+  lines:bl.exercises.map((ex,ei)=>[`${bl.kind==="emom"?`Min ${ei+1} · `:""}${ex.n}`,`${ex.kg>0?ex.kg+" kg · ":""}${ex.reps||""}${ex.reps?(bl.kind==="emom"?"/min":bl.targetRounds===1?"":"/tour"):""}`]),
+  done:!!res,result:res,onOpen:()=>{setCircuitStart(bi);setShowCircuit(true);}});})}</div>}
                     {!day.metcon&&mainBlocks.map((blk,bi)=>{
                       // Une CARTE par bloc, comme la maquette : en-tete "Bloc N · type",
                       // pastille de tours ou mention Lourd, puis les exercices en lignes
@@ -5614,28 +5876,14 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                   {/* Les abdominaux etaient une liste de texte a droite de laquelle on
                       lisait "4×6" sans jamais pouvoir l'ouvrir ni la valider. */}
                   {absAsExos.length>0&&(()=>{
-                    const aDone=auxDone(absAsExos);
-                    // Gainage = circuit : les mouvements s'enchaînent, repos entre les tours,
-                    // compte à rebours sur les tenues. Il se joue comme les autres blocs.
-                    const absTours=Math.max(...absAsExos.map(e=>Number(e.sets)||3));
-                    return(
-                    <Tap label="Bloc gainage" onTap={()=>{if(locked)return;
-                      setSupBlock({label:"Gainage · abdominaux",kind:"circuit",exercises:absAsExos,
-                        restSec:45,tours:absTours,no:1,total:1});}}
-                      style={{display:"block",background:C.card,border:`1px solid ${aDone?C.done:C.s2}`,
-                        borderRadius:24,padding:"14px 16px",marginBottom:11,
-                        boxShadow:`0 3px 16px ${C.ink5}`,transition:`border-color 260ms ${EO}`}}>
-                      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10}}>
-                        <span style={{fontSize:11.5,fontWeight:500,color:C.ink4}}>Bloc gainage · abdominaux</span>
-                        <span style={{fontSize:10.5,fontWeight:600,padding:"4px 11px",borderRadius:999,whiteSpace:"nowrap",
-                          background:aDone?C.doneSoft:C.s2,color:aDone?C.done:C.ink3}}>
-                          {aDone?"terminé":`${absTours} tours · repos 45 s`}</span>
-                      </div>
-                      <div style={{fontSize:14,fontWeight:500,color:aDone?C.ink4:C.ink,marginTop:6,
-                        lineHeight:1.5,textDecoration:aDone?"line-through":"none"}}>
-                        {absAsExos.map(e=>`${e.n} ${e.reps}`).join(" · ")}
-                      </div>
-                    </Tap>);
+                    // Gainage = circuit : ne demarre que sur "Demarrer" dans le lecteur.
+                    const absTours=Math.max(...absAsExos.map(x=>Number(x.sets)||3));
+                    const res=blockResult("core");
+                    return blockCard({id:"core",label:"Gainage · abdominaux",mode:`Circuit · ${absTours} tours`,
+                      meta:`${absTours} tours · repos 45 s`,lines:absAsExos.map(x=>[x.n,x.reps]),
+                      done:!!res||auxDone(absAsExos),result:res,
+                      onOpen:()=>setSupBlock({key:"core",label:"Gainage · abdominaux",kind:"circuit",exercises:absAsExos,
+                        restSec:45,tours:absTours,no:1,total:1})});
                   })()}
                   {/* Le Hero ajoute a la main : un bloc de plus, en fin de seance. */}
                   {heroExtra&&(
@@ -5737,9 +5985,17 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
             }
           }}/>);
       })()}
-      {supBlock&&<CircuitPlayer mode={supBlock.kind} exos={supBlock.exercises} blocks={[supBlock]} defMin={supBlock.defMin} blockNo={supBlock.no} blockCount={supBlock.total} onClose={()=>setSupBlock(null)} onAllDone={()=>{}} log={log} onLogSet={saveLog} sDate={sDate}/>}
+      {blockCfg!=null&&day&&day.blocks&&day.blocks[blockCfg]&&(
+        <BlockSettingsSheet key={blockCfg} block={day.blocks[blockCfg]} reasonOf={loadReason}
+          onClose={()=>setBlockCfg(null)}
+          onSave={(cfg)=>{saveLog(`${sDate}__cfg_b${blockCfg}`,{kind:"block_cfg",...cfg,date:sDate});setBlockCfg(null);}}
+          onReset={()=>{saveLog(`${sDate}__cfg_b${blockCfg}`,{kind:"block_cfg",reset:true,date:sDate});setBlockCfg(null);}}/>)}
+      {supBlock&&<CircuitPlayer mode={supBlock.kind} exos={supBlock.exercises} blocks={[supBlock]} defMin={supBlock.defMin} blockNo={supBlock.no} blockCount={supBlock.total} onClose={()=>setSupBlock(null)} onAllDone={()=>{const p=progressOf();if(sessionActive&&p.total>0&&p.done>=p.total){clock.stop();setShowFeedback(true);}}} log={log} onLogSet={saveLog} sDate={sDate}/>}
       {showCircuit&&sessionMode!=="classique"&&exos.length>0&&(
-        <CircuitPlayer mode={sessionMode} exos={exos} blocks={day.blocks} defMin={sessionMode==="amrap"?(day.timeCapMin||12):(day.emomMinutes||Math.max(exos.length,8))} onClose={()=>setShowCircuit(false)} onAllDone={()=>{clock.stop();setShowFeedback(true);}} startBlock={circuitStart} log={log} onLogSet={saveLog} sDate={sDate}/>
+        <CircuitPlayer onSettings={day.metcon&&!day.customWorkout&&!day.hero?(i)=>setBlockCfg(i):undefined} mode={sessionMode} exos={exos} blocks={(day.blocks||[]).map((b,i)=>({...b,key:b.key||`b${i}`}))} defMin={sessionMode==="amrap"?(day.timeCapMin||12):(day.emomMinutes||Math.max(exos.length,8))} onClose={()=>setShowCircuit(false)} onAllDone={()=>{
+          // Le bilan ne s'ouvre que quand TOUS les blocs sont faits (echauffement, apprentissage et
+          // gainage compris) ; sinon on revient a la seance pour les blocs restants.
+          const p=progressOf();if(!day.metcon||(p.total>0&&p.done>=p.total)){clock.stop();setShowFeedback(true);}}} startBlock={circuitStart} log={log} onLogSet={saveLog} sDate={sDate}/>
       )}
 
       {/* BOTTOM NAV */}

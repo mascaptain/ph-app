@@ -5,7 +5,8 @@ export function sessionRecord(entry, {week, blocks=[]}={}) {
     ...(feedback.workout||{}),tag:entry.tag||null,
     blocks:blocks.map(block=>({heroId:block.heroId||null,heroName:block.heroName||null,
       label:block.label,kind:block.kind,execution:block.execution,
-      durationMin:block.durationMin,exerciseIds:(block.exercises||[]).map(ex=>ex.id)})),
+      durationMin:block.durationMin,exerciseIds:(block.exercises||[]).map(ex=>ex.id),
+      ...(block.key?{key:block.key}:{}),...("result" in block?{completed:!!block.result,result:block.result||null}:{})})),
   };
   return {
     user_id:entry.user_id,date:entry.date,week,day:entry.day,

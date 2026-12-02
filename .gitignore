@@ -3,3 +3,6 @@ dist
 .env
 .env.local
 .DS_Store
+
+# Donnees personnelles exportees pour le mode demo : jamais versionnees
+demo/fixture.json
