@@ -132,14 +132,12 @@ export function planWeek({ goal = "hybride", slots = [], done = {}, pins = {}, r
   // Les seances de force du quota passent d'abord tant qu'elles ne sont pas faites cette
   // semaine : un jour manque ne doit jamais faire sauter la force au profit d'un
   // metabolique tres en retard (une KB de septembre evinçait la 2e seance de force).
-  const strengthLeft = remaining.filter((a) => /^strength/.test(a)).length;
-  if (strengthLeft) {
-    const firstStrength = remaining.filter((a) => /^strength/.test(a));
-    const others = remaining.filter((a) => !/^strength/.test(a));
-    remaining.splice(0, remaining.length, ...firstStrength, ...others);
-  }
-  let toPlace = remaining.slice(0, free.length);
-  const dropped = remaining.slice(free.length);
+  // La priorite a la force sert seulement a choisir ce qui est garde ; l'ordre de placement
+  // reste celui du « plus en retard » (sinon, a 1-2 seances par semaine, tout devient force).
+  const keepOrder = [...remaining.filter((a) => /^strength/.test(a)), ...remaining.filter((a) => !/^strength/.test(a))];
+  const kept = keepOrder.slice(0, free.length);
+  const dropped = keepOrder.slice(free.length);
+  let toPlace = remaining.filter((a, i) => { const k = kept.indexOf(a); if (k < 0) return false; kept.splice(k, 1); return true; });
   // Moins de seances que de creneaux : on complete par du metabolique non encore present.
   const metconFill = ["conditioning", "kettlebell", "hero"];
   let f = 0;
