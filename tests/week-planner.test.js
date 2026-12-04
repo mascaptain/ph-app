@@ -88,3 +88,19 @@ test('les séances enregistrées sont reconnues, anciens intitulés compris', ()
   assert.equal(archetypeOfSession({day_label: 'Conditionnement · Hybride'}), 'conditioning');
   assert.equal(archetypeOfSession({day_label: 'Séance hybride · rattrapage'}), null);
 });
+
+test('jour manqué en voyage : la force est reportée sur les jours suivants avant le métabolique', () => {
+  const slots = week(USER_DAYS);
+  const last = {strength_upper: '2026-11-02', strength_lower: '2026-11-03', kettlebell: '2026-09-01', conditioning: '2026-12-01', hero: '2026-11-30'};
+  // Jeudi manqué, on est vendredi : vendredi et samedi reçoivent les deux séances de force.
+  const fri = planWeek({slots, done: {0: 'hero', 1: 'conditioning'}, todayIdx: 4, lastByType: last});
+  assert.deepEqual([fri.plan[4].archetype, fri.plan[5].archetype].sort(), ['strength_lower', 'strength_upper']);
+  assert.deepEqual(fri.dropped, ['kettlebell']);
+  assert.equal(fri.hardViolations, 0);
+  // Jeudi et vendredi manqués : samedi est une séance de force, pas la KB en retard.
+  const sat = planWeek({slots, done: {0: 'hero', 1: 'conditioning'}, todayIdx: 5, lastByType: last});
+  assert.ok(sat.plan[5].archetype.startsWith('strength'), sat.plan[5].archetype);
+  // Vendredi fait (force haut) : samedi reçoit la force jambes.
+  const afterFri = planWeek({slots, done: {0: 'hero', 1: 'conditioning', 4: 'strength_upper'}, todayIdx: 5, lastByType: {...last, strength_upper: '2026-12-04'}});
+  assert.equal(afterFri.plan[5].archetype, 'strength_lower');
+});

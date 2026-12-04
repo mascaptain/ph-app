@@ -129,6 +129,15 @@ export function planWeek({ goal = "hybride", slots = [], done = {}, pins = {}, r
   const ref = (free[0] && free[0].date) || (slots[0] && slots[0].date) || "";
   const overdue = (a) => (lastByType[a] && ref ? Math.max(0, dayGap(lastByType[a], ref)) : 999) + (/^strength/.test(a) ? 3 : 0);
   remaining.sort((a, b) => overdue(b) - overdue(a) || ARCHETYPES.indexOf(a) - ARCHETYPES.indexOf(b));
+  // Les seances de force du quota passent d'abord tant qu'elles ne sont pas faites cette
+  // semaine : un jour manque ne doit jamais faire sauter la force au profit d'un
+  // metabolique tres en retard (une KB de septembre evinçait la 2e seance de force).
+  const strengthLeft = remaining.filter((a) => /^strength/.test(a)).length;
+  if (strengthLeft) {
+    const firstStrength = remaining.filter((a) => /^strength/.test(a));
+    const others = remaining.filter((a) => !/^strength/.test(a));
+    remaining.splice(0, remaining.length, ...firstStrength, ...others);
+  }
   let toPlace = remaining.slice(0, free.length);
   const dropped = remaining.slice(free.length);
   // Moins de seances que de creneaux : on complete par du metabolique non encore present.
