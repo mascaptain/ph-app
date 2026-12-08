@@ -64,3 +64,16 @@ test('seance parfaite = 100', () => {
   ];
   assert.equal(sessionScore(perfect, {global: 5, energy: 5}).score, 100);
 });
+
+test('séance de force complète : échauffement hors note, compétence validée comptée, gainage plafonné', () => {
+  const ser = (id, sets) => ({id, kind: 'series', exercises: [{reps: '8', sets, rest: 60}], result: {setsDone: sets, setsTarget: sets, loadRatio: 1}});
+  const blocks = [
+    {id: 'warm', kind: 'emom', durationMin: 5, exercises: [], result: null, scored: false},
+    {id: 'skill', kind: 'circuit', restSec: 90, exercises: [{reps: '5', sets: 5}], result: {setsDone: 5, setsTarget: 5}},
+    ser('bench', 5), ser('pull', 4), ser('row', 4), ser('curl', 3), ser('tri', 3),
+    {id: 'core', kind: 'circuit', durationMin: 4, exercises: [], result: null},
+  ];
+  const s = sessionScore(blocks, {global: 4, energy: 4});
+  assert.equal(s.blocks.find((b) => b.id === 'warm').w, 0);
+  assert.ok(s.score >= 85, `note ${s.score} pour une séance principale faite à 100 %`);
+});

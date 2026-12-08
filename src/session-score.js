@@ -92,7 +92,8 @@ export function blockIntensity(block) {
 
 export function sessionScore(blocks, feedback) {
   const bs = (blocks || []).map((b) => {
-    const w = blockMinutes(b), c = blockCompletion(b), L = blockIntensity(b);
+    // scored:false (echauffement) : enregistre mais sans poids dans la note.
+    const w = b.scored === false ? 0 : blockMinutes(b), c = blockCompletion(b), L = blockIntensity(b);
     return {id: b.id, kind: b.kind, w, c, L};
   });
   const sw = bs.reduce((a, b) => a + b.w, 0);

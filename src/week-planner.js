@@ -170,3 +170,39 @@ export function planWeek({ goal = "hybride", slots = [], done = {}, pins = {}, r
   const check = best ? best.sc : scoreWeek(fixed);
   return { plan, quota, dropped, hardViolations: check.hard, notes: check.notes };
 }
+
+// ─── File du programme ───────────────────────────────────────────────────────
+// Regle : une seance non faite se repousse sur le prochain creneau programme, et tout ce qui
+// suit glisse d'autant. Le programme est une suite fixe ; seules les seances FAITES la font
+// avancer (un jour manque ne fait rien sauter, rien ne change d'un jour a l'autre).
+// L'ordre du cycle ne pose jamais deux seances du meme type, ni deux seances lourdes pour les
+// jambes, l'une derriere l'autre.
+export const CYCLE = ["strength_upper", "strength_lower", "kettlebell", "conditioning", "hero"];
+
+// days : jours dans l'ordre chronologique {date, available, done (type fait ce jour ou null),
+// past (jour passe)}. lastDone : type de la derniere seance avant le premier jour.
+// pins : {date: type} jours choisis a la main (le type choisi passe ce jour-la, la file reprend
+// ensuite la ou elle en etait).
+export function queuePlan({ days = [], lastDone = null, pins = {}, cycle = CYCLE } = {}) {
+  const n = cycle.length;
+  let ptr = lastDone && cycle.includes(lastDone) ? (cycle.indexOf(lastDone) + 1) % n : 0;
+  const plan = {};
+  days.forEach((d) => {
+    if (d.done) {
+      plan[d.date] = { archetype: d.done, status: "done" };
+      // La suite reprend apres le type reellement fait, meme fait dans le desordre.
+      if (cycle.includes(d.done)) ptr = (cycle.indexOf(d.done) + 1) % n;
+      return;
+    }
+    if (!d.available || d.past) return; // repos, ou creneau passe : la seance attend le suivant
+    const pin = pins[d.date];
+    if (pin && cycle.includes(pin)) {
+      plan[d.date] = { archetype: pin, status: "pinned" };
+      if (pin === cycle[ptr]) ptr = (ptr + 1) % n;
+      return;
+    }
+    plan[d.date] = { archetype: cycle[ptr], status: "planned" };
+    ptr = (ptr + 1) % n;
+  });
+  return plan;
+}
