@@ -415,7 +415,7 @@ const baseGoal=(g)=>g==="force"?"force":g==="endurance"?"endurance":g==="seche"?
 import { noAccent, patternOf, tierOf, progOf, metaOf, unitOf, unitLabel } from "./classify.js";
 import { v4Session, patternStrength } from "./engine.js";
 import { v5Session, v5SessionOfType } from "./engine-v5.js";
-import { planWeek, archetypeOfSession, ARCHETYPES, ARCHETYPE_LABEL } from "./week-planner.js";
+import { archetypeOfSession, ARCHETYPES, ARCHETYPE_LABEL, queuePlan, scoreWeek } from "./week-planner.js";
 import { buildLoadProfile } from "./load-model.js";
 import { readiness, adaptDay } from "./training-load.js";
 import { circuitClock } from "./circuit-clock.js";
@@ -2597,7 +2597,7 @@ function SessionReport({session,sessions,trainingDaysPerWeek,photoUrl,onClose,on
             {(d.blocks||[]).map(b=>(
               <div key={b.id} style={{display:"flex",justifyContent:"space-between",gap:10,padding:"7px 0",borderTop:`1px solid ${C.s2}`}}>
                 <span style={{fontSize:13.5,color:b.c>0?C.ink2:C.ink4}}>{b.label} <span style={{color:C.ink4}}>· {b.w} min</span></span>
-                <span style={{fontSize:13,fontWeight:600,color:b.c>0?C.done:C.ink4,whiteSpace:"nowrap"}}>{b.c>0?`${Math.round(b.c*100)} %`:b.done?"arrêté · 0 %":"non fait · 0 %"}</span>
+                <span style={{fontSize:13,fontWeight:600,color:b.c>0?C.done:C.ink4,whiteSpace:"nowrap"}}>{b.w===0?"hors note":b.c>0?`${Math.round(b.c*100)} %`:b.done?"arrêté · 0 %":"non fait · 0 %"}</span>
               </div>))}
           </div>);
         })()}
@@ -5028,8 +5028,13 @@ export default function SomaApp() {
     const bestRoundsOf=(label)=>Math.max(0,...(sessions||[]).flatMap(s=>((s.feedback&&s.feedback.workout&&s.feedback.workout.blocks)||[])
       .filter(b=>b&&b.label===label&&b.result&&b.result.mode==="amrap").map(b=>Number(b.result.rounds)||0)));
     const scoreBlocks=[];
-    if(warmExos.length) scoreBlocks.push({id:"warm",key:"warm",label:"Échauffement",kind:"emom",execution:"guided",durationMin:Math.round(WARMUP_SEC/60),exercises:warmExos,result:resultOf("warm")});
-    (skillPairs||[]).forEach(({as,sk,ex})=>{const k=`skill_${as.skillId}`;scoreBlocks.push({id:k,key:k,label:`Apprentissage · ${sk.name}`,kind:"circuit",restSec:Number(ex.rest)||90,exercises:[{...ex,sets:Number(ex.sets)||4}],result:resultOf(k)});});
+    // Echauffement : enregistre mais hors note (preparation, pas une performance).
+    if(warmExos.length) scoreBlocks.push({id:"warm",key:"warm",label:"Échauffement",kind:"emom",execution:"guided",durationMin:Math.round(WARMUP_SEC/60),exercises:warmExos,result:resultOf("warm"),scored:false});
+    // Competence : validee le jour meme (« Ça passe » ou « Pas encore »), elle a ete travaillee.
+    (skillPairs||[]).forEach(({as,sk,ex})=>{const k=`skill_${as.skillId}`;const sets=Number(ex.sets)||4;
+      const assessed=as.lastAssessedDate===sDate||as.lastAssessedDate===todayKey();
+      scoreBlocks.push({id:k,key:k,label:`Apprentissage · ${sk.name}`,kind:"circuit",restSec:Number(ex.rest)||90,exercises:[{...ex,sets}],
+        result:resultOf(k)||(assessed?{mode:"circuit",setsDone:sets,setsTarget:sets,assessed:true}:null)});});
     if(day.metcon) (day.blocks||[]).forEach((b,i)=>{const k=`b${i}`;scoreBlocks.push({...b,id:k,key:k,bestRounds:b.kind==="amrap"?bestRoundsOf(b.label):0,result:resultOf(k)});});
     else exercisesData.forEach(ed=>{
       const src=exos.find(x=>x.id===ed.id)||{};
@@ -5038,16 +5043,23 @@ export default function SomaApp() {
       scoreBlocks.push({id:ed.id,key:ed.id,label:ed.n,kind:"series",exercises:[{reps:src.reps,sets:planned,rest:src.rest}],
         result:ed.completedSets>0?{mode:"series",setsDone:ed.completedSets,setsTarget:planned,loadRatio:plannedKg>0&&ed.weight>0?Math.min(1,ed.weight/plannedKg):null}:null});
     });
-    if(absAsExos.length) scoreBlocks.push({id:"core",key:"core",label:"Gainage · abdominaux",kind:"circuit",restSec:45,exercises:absAsExos,result:resultOf("core")});
+    // Gainage : compte s'il a ete fait (lecteur ou series cochees), poids plafonne a 4 min
+    // pour ne pas ecraser la seance principale.
+    if(absAsExos.length){const t=Math.max(...absAsExos.map(x=>Number(x.sets)||3));
+      scoreBlocks.push({id:"core",key:"core",label:"Gainage · abdominaux",kind:"circuit",restSec:45,durationMin:4,exercises:absAsExos,
+        result:resultOf("core")||(auxDone(absAsExos)?{mode:"circuit",setsDone:t,setsTarget:t}:null)});}
     const sc=sessionScore(scoreBlocks,fb);
     const score=sc.score;
     fb.scoreDetail={E:sc.E,I:sc.I,G:sc.G,F:sc.F,blocks:sc.blocks.map((b,i)=>({id:b.id,label:scoreBlocks[i].label,kind:b.kind,w:b.w,c:Math.round(b.c*100)/100,done:!!scoreBlocks[i].result}))};
-    // Date = jour du programme (ex: LUN = date du lundi de cette semaine)
+    // Date : le jour du programme, sauf si la seance d'un jour a venir est faite aujourd'hui.
+    // Avant, la seance de jeudi faite un mardi etait enregistree au jeudi (date de l'onglet).
+    const saveDate=sDate>todayKey()?todayKey():sDate;
+    const saveDay=["LUN","MAR","MER","JEU","VEN","SAM","DIM"][(new Date(saveDate+"T12:00:00").getDay()+6)%7];
     const entry={
-      day:day.day,
+      day:saveDate!==sDate?saveDay:day.day,
       dayLabel:aiOverride?.titre||day.label,
       ...(day.hero?{tag:"hero:"+day.hero}:{}),
-      date:sDate,
+      date:saveDate,
       exercises:exercisesData,
       totalKg:Math.round(totalKg),
       totalSets,
@@ -5082,7 +5094,7 @@ export default function SomaApp() {
     // 1. (l'ancien cache local des seances a disparu : la table sessions fait foi)
     // 2. State React
     setSessions(prev=>{
-      const next=[...prev.filter(s=>s.date!==sDate),entry];
+      const next=[...prev.filter(s=>s.date!==saveDate),entry];
       // Le 1RM estime est remis a jour et ENFIN ecrit dans profiles.rms, que le moteur lit
       // en priorite depuis toujours sans que rien ne l'alimente.
       try{
@@ -5232,24 +5244,28 @@ export default function SomaApp() {
   const planCache={};
   const weekSlots=(wo)=>Array.from({length:7},(_,k)=>{const date=programDate(k,wo);const d=viewSchedule[k]||PROGRAM[k];
     return {idx:k,date,available:!!(d&&d.salle)&&!pauseOn(profile?.training_pauses,date)&&!(profile?.program_start&&date<profile.program_start)};});
-  const weekState=(wo,swaps)=>{
-    const slots=weekSlots(wo);const done={},pins={};
-    slots.forEach(s=>{const ss=sessions.find(x=>x.date===s.date);
-      if(ss) done[s.idx]=archetypeOfSession(ss)||"conditioning";
-      else if(ARCHETYPES.includes(swaps[s.date])) pins[s.idx]=swaps[s.date];});
-    return {slots,done,pins};
-  };
-  const lastByType={};sessions.forEach(x=>{const a=archetypeOfSession(x);if(a&&(!lastByType[a]||x.date>lastByType[a]))lastByType[a]=x.date;});
-  const recentFor=(wo)=>{
-    if(wo>0){ const prev=weekPlanFor(wo-1); return Object.entries(prev.plan).filter(([k])=>Number(k)>=4).map(([k,v])=>({date:programDate(Number(k),wo-1),archetype:v.archetype})); }
-    const first=programDate(0,wo);
-    return sessions.filter(x=>x.date<first&&x.date>=shiftDate(first,-3)).map(x=>({date:x.date,archetype:archetypeOfSession(x)})).filter(x=>x.archetype);
-  };
+  // File du programme (week-planner.js > queuePlan) : une seance non faite se repousse sur le
+  // prochain creneau programme et la suite glisse ; seules les seances faites font avancer.
+  // Le plan d'un jour ne change donc plus d'un jour a l'autre (avant : la semaine etait
+  // recalculee chaque jour et les seances manquees sautaient ou changeaient de jour).
   const weekPlanFor=(wo,swapsOverride)=>{
     if(!swapsOverride&&planCache[wo]) return planCache[wo];
-    const {slots,done,pins}=weekState(wo,swapsOverride||profile?.session_swaps||{});
-    const res=planWeek({goal:"hybride",slots,done,pins,recent:recentFor(wo),todayIdx:wo===0?todayIdx():(wo<0?7:0),lastByType,
-      avoidToday:wo===0?readiness(sessions,todayKey()).avoid:[]});
+    const swaps=swapsOverride||profile?.session_swaps||{};
+    const today=todayKey(), monday=programDate(0,wo), sunday=programDate(6,wo);
+    const start=monday<today?monday:today;
+    const days=[];
+    for(let d=start,guard=0;d<=sunday&&guard<400;d=shiftDate(d,1),guard++){
+      const k=(new Date(d+"T12:00:00").getDay()+6)%7;const sch=viewSchedule[k]||PROGRAM[k];
+      const ss=sessions.find(x=>x.date===d);
+      days.push({date:d,available:!!(sch&&sch.salle)&&!pauseOn(profile?.training_pauses,d)&&!(profile?.program_start&&d<profile.program_start),
+        done:ss?(archetypeOfSession(ss)||"conditioning"):null,past:d<today});
+    }
+    const prior=sessions.filter(x=>x.date<start).sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(archetypeOfSession).filter(Boolean);
+    const pins={};Object.entries(swaps).forEach(([k,v])=>{if(/^\d{4}-\d{2}-\d{2}$/.test(k)&&ARCHETYPES.includes(v))pins[k]=v;});
+    const qp=queuePlan({days,lastDone:prior.length?prior[prior.length-1]:null,pins});
+    const plan={};for(let k=0;k<7;k++){const date=programDate(k,wo);if(qp[date])plan[k]=qp[date];}
+    const check=scoreWeek(Object.entries(qp).map(([date,v])=>({date,archetype:v.archetype})));
+    const res={plan,hardViolations:check.hard,notes:check.notes};
     if(!swapsOverride) planCache[wo]=res;
     return res;
   };
@@ -5546,7 +5562,10 @@ export default function SomaApp() {
   const absAsExos=absExos.map(absExo);
   const skillPairs=(day?.salle&&(profile?.active_skills||[]).length)
     ?(profile.active_skills.map(as=>{const sk=SKILLS_CATALOG.find(x=>x.id===as.skillId);
-        if(!sk) return null; const st=sk.steps[as.stepIndex]||sk.steps[sk.steps.length-1];
+        if(!sk) return null;
+        // Etape validee aujourd'hui : on l'affiche encore (la suivante attend la prochaine seance).
+        const shownStep=(as.validatedStep!=null&&as.lastAssessedDate===tabDate)?as.validatedStep:as.stepIndex;
+        const st=sk.steps[shownStep]||sk.steps[sk.steps.length-1];
         return {as,sk,step:st,ex:skillExo(sk,st)};}).filter(Boolean)):[];
   const auxExos=warmExos.concat(absAsExos,skillPairs.map(x=>x.ex));
   const focusList=exos.concat(auxExos);
@@ -5851,16 +5870,19 @@ const NAV=[{id:"home",l:"Accueil"},{id:"seance",l:"Séances"},{id:"stats",l:"Sta
                       et se coche comme un exercice — et le verdict reste, car c'est lui qui
                       fait avancer l'etape. */}
                   {skillPairs.length>0&&skillPairs.map(({as,sk,step,ex},k)=>{
-                    const doneToday=as.lastAssessedDate===sDate;
+                    const assessDate=sDate>todayKey()?todayKey():sDate;
+                    const doneToday=as.lastAssessedDate===sDate||as.lastAssessedDate===assessDate;
                     const assess=(success)=>{
                       const next=(profile.active_skills||[]).map(x=>{
                         if(x.skillId!==as.skillId) return x;
-                        if(!success) return {...x,successCount:0,lastAssessedDate:sDate};
+                        if(!success) return {...x,successCount:0,lastAssessedDate:assessDate,validatedStep:null};
                         const newCount=(x.successCount||0)+1;
                         if(newCount>=SUCCESS_TO_ADVANCE&&x.stepIndex<sk.steps.length-1){
-                          return {...x,stepIndex:x.stepIndex+1,successCount:0,lastAssessedDate:sDate};
+                          // L'etape suivante n'apparait qu'a la prochaine seance : aujourd'hui la
+                          // carte garde l'etape qui vient d'etre validee.
+                          return {...x,stepIndex:x.stepIndex+1,successCount:0,lastAssessedDate:assessDate,validatedStep:x.stepIndex};
                         }
-                        return {...x,successCount:newCount,lastAssessedDate:sDate};
+                        return {...x,successCount:newCount,lastAssessedDate:assessDate,validatedStep:null};
                       });
                       updateConfig({active_skills:next});
                       play(success?"cloche":"clic");buzz(40);
